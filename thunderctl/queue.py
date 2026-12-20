@@ -1,0 +1,313 @@
+"""Persistent SQLite-backed download request queue."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import uuid
+import unicodedata
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set
+
+from . import storage, torrent
+from .storage import volume
+
+_MAX_DIR_BYTES = 245
+_LOCKS: Dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS requests ("
+    "seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL UNIQUE, "
+    "idempotency_key TEXT NOT NULL UNIQUE, payload_sha256 TEXT NOT NULL, "
+    "btih TEXT NOT NULL, total_size INTEGER NOT NULL, raw_bytes BLOB NOT NULL, "
+    "directory TEXT NOT NULL, "
+    "state TEXT NOT NULL CHECK(state IN ('queued','unknown','confirmed','failed')), "
+    "task_id INTEGER UNIQUE, pre_snapshot TEXT)"
+)
+
+
+def _receipt(
+    request_id: str, state: str, task_id: Optional[int], *, reused: Optional[bool] = None
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"request_id": request_id, "state": state, "task_id": task_id}
+    if reused is not None:
+        out["reused"] = reused
+    return out
+
+
+def _norm_dir(path_str: str) -> str:
+    if not isinstance(path_str, str) or not path_str.strip() or not Path(path_str).is_absolute():
+        raise ValueError("directory must be a non-empty absolute path")
+    return str(Path(path_str))
+
+
+def _paths_overlap(a: str, b: str) -> bool:
+    pa, pb = (Path(unicodedata.normalize("NFC", x).casefold()) for x in (a, b))
+    return pa == pb or pa in pb.parents or pb in pa.parents
+
+
+def _write_private_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _parse_snapshot(snap: Any) -> List[Dict[str, Any]]:
+    if not isinstance(snap, (list, tuple)):
+        raise ValueError("snapshot must be a sequence")
+    for entry in snap:
+        if not isinstance(entry, dict) or type(entry.get("task_id")) is not int:
+            raise ValueError("invalid task snapshot")
+    return list(snap)
+
+
+def _correlate(
+    btih: str, directory: str, before: List[int], after: List[Dict[str, Any]], used: Set[int]
+) -> Optional[int]:
+    pre_ids = set(before)
+    target_btih, target_dir = btih.lower(), _norm_dir(directory)
+    matches = [item for item in after if item["task_id"] not in pre_ids
+               and item["btih"].lower() == target_btih]
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    if (match["task_id"] in used or match["directory"] != target_dir
+            or not match.get("eligible", True)):
+        return None
+    return match["task_id"]
+
+
+
+class Queue:
+    """Durable SQLite queue with idempotency, exclusive empty dirs, and unknown-blocking."""
+
+    def __init__(self, state: Path, roots: list, *, probe: Callable[[Path], dict] = volume) -> None:
+        self.state_dir, self.roots, self.probe = Path(state), list(roots), probe
+        self.torrents_dir = self.state_dir / "torrents"
+        self.db_path = self.state_dir / "queue.db"
+        self._lock_path = self.state_dir / ".dispatch.lock"
+        for d in (self.state_dir, self.torrents_dir):
+            d.mkdir(parents=True, exist_ok=True)
+            if d.is_symlink() or self.db_path.is_symlink():
+                raise ValueError("unsafe state path")
+            os.chmod(d, 0o700)
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(_SCHEMA)
+            conn.commit()
+        if self.db_path.exists():
+            os.chmod(self.db_path, 0o600)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    @contextlib.contextmanager
+    def _dispatch_lock(self) -> Iterator[None]:
+        key = str(self.db_path.resolve())
+        with _LOCKS_GUARD:
+            tlock = _LOCKS.setdefault(key, threading.Lock())
+        with tlock:
+            fd = os.open(str(self._lock_path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+
+    def _validate_dir(self, directory: str, needed_bytes: int, *, create: bool) -> str:
+        try:
+            res = storage.validate(directory, self.roots, needed_bytes, create=create, probe=self.probe)
+        except OSError as exc:
+            raise ValueError(str(exc)) from exc
+        norm_dir = res["directory"]
+        if len(norm_dir.encode("utf-8")) > _MAX_DIR_BYTES:
+            raise ValueError("directory path exceeds 245 UTF-8 bytes")
+        return norm_dir
+
+    def enqueue(self, raw: bytes, directory: str, key: str) -> Dict[str, Any]:
+        """Validate and atomically enqueue a torrent request with idempotency."""
+        if not isinstance(raw, bytes) or not raw:
+            raise ValueError("raw torrent bytes must be non-empty bytes")
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("idempotency key must be a non-empty string")
+        norm_dir = _norm_dir(directory)
+        if len(norm_dir.encode("utf-8")) > _MAX_DIR_BYTES:
+            raise ValueError("directory path exceeds 245 UTF-8 bytes")
+        info = torrent.inspect(raw)
+        btih, needed = str(info.get("btih", "")).strip().lower(), int(info["total_size"])
+        if not btih or needed < 0:
+            raise ValueError("invalid torrent metadata")
+        digest = hashlib.sha256(raw).hexdigest()
+
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT request_id, payload_sha256, directory, state, task_id "
+                "FROM requests WHERE idempotency_key = ?",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                conn.rollback()
+                if row["payload_sha256"] == digest and row["directory"] == norm_dir:
+                    return _receipt(row["request_id"], row["state"], row["task_id"], reused=True)
+                raise ValueError("idempotency key conflict")
+
+            _, root = storage.destination_root(directory, self.roots)
+            pending = 0
+            for other in conn.execute("SELECT directory, btih, state, total_size FROM requests WHERE state != 'failed'"):
+                if other["btih"] == btih:
+                    raise ValueError("torrent already claimed")
+                if _paths_overlap(norm_dir, other["directory"]):
+                    raise ValueError("directory is already claimed by another request")
+                if other["state"] in ("queued", "unknown"):
+                    _, pinned = storage.destination_root(other["directory"], self.roots)
+                    if pinned["volume_uuid"] == root["volume_uuid"]:
+                        pending += other["total_size"]
+            validated_dir = self._validate_dir(directory, needed + pending, create=False)
+
+            request_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO requests (request_id, idempotency_key, payload_sha256, btih, total_size, "
+                "raw_bytes, directory, state, task_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', NULL)",
+                (request_id, key, digest, btih, needed, sqlite3.Binary(raw), validated_dir),
+            )
+            conn.commit()
+            return _receipt(request_id, "queued", None, reused=False)
+
+    def get(self, request_id: str) -> Dict[str, Any]:
+        """Return persisted receipt for request_id or raise KeyError."""
+        with contextlib.closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT request_id, state, task_id FROM requests WHERE request_id = ?", (request_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(request_id)
+        return _receipt(row["request_id"], row["state"], row["task_id"])
+
+    def _confirm_if_matched(
+        self, request_id: str, btih: str, directory: str, before: List[int], after: List[Dict[str, Any]]
+    ) -> Optional[int]:
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            used = {
+                r["task_id"]
+                for r in conn.execute(
+                    "SELECT task_id FROM requests WHERE task_id IS NOT NULL AND request_id != ?", (request_id,)
+                ).fetchall()
+            }
+            task_id = _correlate(btih, directory, before, after, used)
+            if task_id is None:
+                conn.rollback()
+                return None
+            conn.execute(
+                "UPDATE requests SET state = 'confirmed', task_id = ? WHERE request_id = ? AND state = 'unknown'",
+                (task_id, request_id),
+            )
+            conn.commit()
+            return task_id
+
+    def tick(self, adapter: Any, *, dispatch: bool) -> Optional[Dict[str, Any]]:
+        """Execute at most one queued request when dispatch is enabled and no unknown exists."""
+        if not dispatch:
+            return None
+        with self._dispatch_lock():
+            with contextlib.closing(self._connect()) as conn:
+                if conn.execute("SELECT 1 FROM requests WHERE state = 'unknown' LIMIT 1").fetchone():
+                    return None
+                row = conn.execute(
+                    "SELECT request_id, btih, total_size, raw_bytes, directory "
+                    "FROM requests WHERE state = 'queued' ORDER BY seq ASC LIMIT 1"
+                ).fetchone()
+            if row is None:
+                return None
+
+            rid, norm_dir = row["request_id"], row["directory"]
+            # Check session before creating directories or committing delivery intent.
+            preflight = getattr(adapter, "preflight", None)
+            if preflight is not None:
+                preflight()
+            tasks = _parse_snapshot(adapter.snapshot())
+            before_snap = [task["task_id"] for task in tasks]
+            try:
+                for task in tasks:
+                    if (task["btih"].lower() == row["btih"] or
+                            (task["directory"] and _paths_overlap(norm_dir, task["directory"]))):
+                        raise ValueError("existing task conflict")
+                if len(norm_dir.encode("utf-8")) > _MAX_DIR_BYTES:
+                    raise ValueError("directory path exceeds 245 UTF-8 bytes")
+                norm_dir = self._validate_dir(norm_dir, row["total_size"], create=True)
+            except (ValueError, OSError):
+                with contextlib.closing(self._connect()) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute("UPDATE requests SET state = 'failed' WHERE request_id = ? AND state = 'queued'", (rid,))
+                    conn.commit()
+                return _receipt(rid, "failed", None)
+
+            tpath = self.torrents_dir / f"{rid}.torrent"
+            _write_private_atomic(tpath, bytes(row["raw_bytes"]))
+
+            with contextlib.closing(self._connect()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if conn.execute("SELECT 1 FROM requests WHERE state = 'unknown' LIMIT 1").fetchone():
+                    conn.rollback()
+                    return None
+                cur = conn.execute(
+                    "UPDATE requests SET state = 'unknown', pre_snapshot = ?, directory = ? "
+                    "WHERE request_id = ? AND state = 'queued'",
+                    (json.dumps(before_snap, separators=(",", ":")), norm_dir, rid),
+                )
+                if cur.rowcount != 1:
+                    conn.rollback()
+                    return None
+                conn.commit()
+
+            try:
+                adapter.deliver(tpath, norm_dir)
+                after_snap = _parse_snapshot(adapter.snapshot())
+            except Exception:
+                return _receipt(rid, "unknown", None)
+
+            task_id = self._confirm_if_matched(rid, row["btih"], norm_dir, before_snap, after_snap)
+            return _receipt(rid, "confirmed", task_id) if task_id is not None else _receipt(rid, "unknown", None)
+
+    def reconcile(self, request_id: str, adapter: Any) -> Dict[str, Any]:
+        """Read-only reconciliation against adapter snapshot without resending."""
+        with self._dispatch_lock():
+            return self._reconcile_locked(request_id, adapter)
+
+    def _reconcile_locked(self, request_id: str, adapter: Any) -> Dict[str, Any]:
+        with contextlib.closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT request_id, btih, directory, state, task_id, pre_snapshot FROM requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(request_id)
+        if row["state"] != "unknown":
+            return _receipt(row["request_id"], row["state"], row["task_id"])
+
+        before_snap = json.loads(row["pre_snapshot"])
+        after_snap = _parse_snapshot(adapter.snapshot())
+        task_id = self._confirm_if_matched(row["request_id"], row["btih"], row["directory"], before_snap, after_snap)
+        return _receipt(row["request_id"], "confirmed", task_id) if task_id is not None else _receipt(row["request_id"], "unknown", None)

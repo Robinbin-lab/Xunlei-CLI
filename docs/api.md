@@ -1,0 +1,156 @@
+# `thunderctl` HTTP API & Agent Protocol / 接口与 Agent 协议
+
+> **Target / 支持目标:** Running, unlocked Thunder `5.80.8` (build `66675`) on macOS (`0.1.0.dev0`, candidate not yet live-verified on physical hardware).
+> **Scope / 适用范围:** Unofficial local tool. Use only your own lawful BitTorrent v1 `.torrent` files (`<= 1 MiB`). Examples below are synthetic.
+
+---
+
+## 1. Transport, Auth & Security / 传输、鉴权与安全
+
+- **Loopback only / 仅限回环：** Listens on `127.0.0.1:<port>` (default `18767`), with no proxy or redirects.
+- **Foreground & dispatch switch / 前台运行与派发开关：** `serve` runs in the foreground with dispatch **disabled by default** (`--enable-dispatch` must be passed explicitly to deliver queued items). No `LaunchAgent` or background service is registered.
+- **Bearer authentication / 令牌鉴权：** All endpoints **except** `GET /v1/health` require `Authorization: Bearer <token>`.
+- **Do not log tokens / 严禁记录令牌：** The token is stored in `config.json` (`0600`) inside the state directory (`0700`, default `~/Library/Application Support/thunderctl-public`). Never log, echo, or persist the bearer token in agent transcripts or external outputs.
+- **Single controller / 单控制器约束：** Never run multiple controllers in parallel against the same state directory or Thunder instance.
+- **Temporary preference restoration / 临时偏好恢复：** Explicit delivery temporarily sets and restores saved Thunder preferences.
+
+---
+
+## 2. Response Envelope / 统一响应格式
+
+- **Success / 成功：** Top-level JSON object contains `"ok": true` and `"schema_version": 1` alongside receipt, health, or status fields.
+- **Error / 错误：** `{"ok": false, "schema_version": 1, "error": "<message>"}` (filesystem paths are omitted from error responses).
+
+---
+
+## 3. Endpoints (Synthetic Examples) / 接口列表（合成示例）
+
+### `GET /v1/health`
+
+No authentication required. Reports liveness and whether dispatch is enabled.
+无需鉴权。返回服务存活状态与派发开关状态。
+
+```json
+{
+  "ok": true,
+  "schema_version": 1,
+  "dispatch_enabled": false
+}
+```
+
+### `POST /v1/requests`
+
+Requires `Authorization: Bearer <token>`. Accepts **exact** JSON fields:
+需要 Bearer 鉴权。请求体必须仅包含以下精确字段：
+
+```json
+{
+  "torrent_base64": "ZDEwOmNyZWF0ZWQgYnk...",
+  "directory": "/example/storage/Downloads",
+  "idempotency_key": "req-example-001"
+}
+```
+
+- `torrent_base64`: Base64-encoded BitTorrent v1 `.torrent` (`<= 1 MiB`).
+- `directory`: Absolute target path validated against pinned roots and available space.
+- `idempotency_key`: Caller-supplied idempotency key.
+
+Response (`202 Accepted`):
+
+```json
+{
+  "ok": true,
+  "schema_version": 1,
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "state": "queued",
+  "task_id": null,
+  "reused": false
+}
+```
+
+Receipts omit hashes, filenames and host paths. Same key + same bytes + same directory returns `reused: true`; conflicting reuse returns HTTP 400. POST requires `Content-Type: application/json` and a body of at most 2 MiB. Base64 above is abbreviated. Use an empty, dedicated subdirectory (absolute path up to 245 UTF-8 bytes).
+
+同键、同内容、同落点才复用，冲突返回 400。POST 需 JSON，最大 2 MiB；示例省略了部分 Base64。每项独占一个空子目录，绝对路径最多 245 个 UTF-8 字节。
+
+Default `serve` accepts durable requests but disables status and reconciliation (503). Enabling dispatch later processes the backlog. `unknown` blocks the queue. `confirmed` means correlated, not downloaded.
+
+默认模式仍会持久收单，状态查询和对账返回 503；启用派发会处理此前积压的请求。`unknown` 阻塞后续派发，`confirmed` 不代表下载完成。
+
+### `GET /v1/requests/{id}`
+
+Requires `Authorization: Bearer <token>`. Returns the current persisted receipt for `request_id`.
+需要 Bearer 鉴权。返回指定 `request_id` 的当前持久化回执。
+
+```json
+{
+  "ok": true,
+  "schema_version": 1,
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "state": "confirmed",
+  "task_id": 1001
+}
+```
+
+### `POST /v1/requests/{id}/reconcile`
+
+Requires `Authorization: Bearer <token>`. Accepts `{}`.
+需要 Bearer 鉴权。请求体为 `{}`。
+
+Reads Thunder's current snapshot (`snapshot()`) in read-only mode to correlate the request and update queue state. **Does not resend or re-deliver.**
+以只读方式读取迅雷当前快照（`snapshot()`）进行关联并更新队列状态。**绝不重发或重新投递。**
+
+```json
+{
+  "ok": true,
+  "schema_version": 1,
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "state": "confirmed",
+  "task_id": 1001
+}
+```
+
+### `GET /v1/status/{task_id}`
+
+Requires `Authorization: Bearer <token>`. Queries the integer `task_id` from the Thunder adapter.
+需要 Bearer 鉴权。向迅雷适配器查询整数 `task_id` 的状态。
+
+```json
+{
+  "ok": true,
+  "schema_version": 1,
+  "task_id": 1001,
+  "raw_state": 0
+}
+```
+
+---
+
+## 4. Agent Protocol & Error Handling / Agent 协议与异常处理
+
+1. **Receipt states / 回执状态：**
+   - `queued`: Accepted and waiting for `tick` when dispatch is enabled.
+   - `unknown`: Delivery outcome could not be confirmed immediately; requires reconciliation.
+   - `confirmed`: Correlated via a unique new `task_id` together with exact `btih` and `directory`.
+   - `failed`: Validation or delivery failed deterministically.
+2. **Never auto-resend on exception or `unknown` / 异常与 `unknown` 禁止自动重发：**
+   - If `POST /v1/requests` fails with a transport error or timeout, **do not** generate a new `idempotency_key` and resend. Retry only with the same `idempotency_key` or query the known `request_id`.
+   - If a receipt enters `unknown`, **never** re-enqueue or re-deliver automatically. Call `POST /v1/requests/{id}/reconcile` (or `thunderctl reconcile <ID>`) to read Thunder's snapshot and resolve correlation safely.
+3. **One operation per tick / 单步派发：** When `--enable-dispatch` is active, each queue tick executes at most one queued operation.
+4. **Admission / 入队：** A non-failed receipt claims its BTIH and directory, even after confirmation. A new key cannot override that claim (400). Only the account default state permits dispatch. 非失败请求独占哈希和目录，确认后仍然有效；更换键不能绕过限制。仅账户默认状态目录允许派发。
+
+---
+
+## 5. CLI Reference / CLI 命令参考
+
+Global options / 全局参数: `--state PATH`, `--version`
+
+| CLI Command | Description / 说明 |
+|---|---|
+| `init --root PATH [--port N]` | Initialize `0700` state dir and `0600` `config.json` / 初始化状态目录与配置 |
+| `serve [--enable-dispatch]` | Run foreground loopback server (dispatch off by default) / 启动前台回环服务（默认禁派发） |
+| `health` | Query `GET /v1/health` / 查询服务健康状态 |
+| `add FILE --dir ABS --key KEY` | Submit local v1 `.torrent` (`<= 1 MiB`) / 提交本地 v1 种子 |
+| `request ID` | Query `GET /v1/requests/{id}` / 查询请求回执 |
+| `reconcile ID` | Call `POST /v1/requests/{id}/reconcile` / 只读核对请求 |
+| `status TASK_ID` | Query `GET /v1/status/{task_id}` / 查询任务状态 |
+| `inspect FILE` | Locally validate v1 `.torrent` (`<= 1 MiB`) and output `btih` and `total_size` / 本地校验种子 |

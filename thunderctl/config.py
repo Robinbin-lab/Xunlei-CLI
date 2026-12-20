@@ -1,0 +1,152 @@
+"""State directory initialization and private configuration loading."""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from pathlib import Path
+
+from .storage import pin_root, volume
+
+DEFAULT_STATE = Path.home() / "Library/Application Support/thunderctl-public"
+DEFAULT_PORT = 18767
+CONFIG_FILENAME = "config.json"
+SCHEMA_VERSION = 1
+
+
+class ConfigError(ValueError):
+    """Raised when configuration or state directory validation fails."""
+
+
+def _normalize_state(state: Path | str) -> Path:
+    if not isinstance(state, (str, os.PathLike)):
+        raise ConfigError("state path must be a path string or Path")
+    return Path(state).expanduser()
+
+
+def _validate_port(port: int) -> int:
+    if type(port) is not int or not (1 <= port <= 65535):
+        raise ConfigError("port must be an integer between 1 and 65535")
+    return port
+
+
+def _validate_roots(roots: object) -> list[dict[str, str]]:
+    if not isinstance(roots, list) or not roots:
+        raise ConfigError("config roots must be a nonempty list")
+    validated: list[dict[str, str]] = []
+    for entry in roots:
+        if not isinstance(entry, dict):
+            raise ConfigError("each pinned root must be a dictionary")
+        path = entry.get("path")
+        volume_uuid = entry.get("volume_uuid")
+        mount_path = entry.get("mount_path")
+        if (
+            not isinstance(path, str)
+            or not path
+            or not isinstance(volume_uuid, str)
+            or not volume_uuid
+            or not isinstance(mount_path, str)
+            or not mount_path
+        ):
+            raise ConfigError("pinned root is missing required fields")
+        validated.append(
+            {
+                "path": path,
+                "volume_uuid": volume_uuid,
+                "mount_path": mount_path,
+            }
+        )
+    return validated
+
+
+def _check_separation(state: Path, roots: list) -> None:
+    a = state.resolve()
+    for entry in roots:
+        b = Path(entry["path"]).resolve()
+        if a == b or a in b.parents or b in a.parents:
+            raise ConfigError("state and download roots must not overlap")
+
+
+def _write_private_json(target: Path, payload: dict) -> None:
+    encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    tmp_path = target.parent / f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # A concurrent initializer must never replace the winning token.
+        os.link(tmp_path, target)
+    finally:
+        tmp_path.unlink()
+
+
+def initialize(state: Path, root: str, port: int = DEFAULT_PORT, *, probe=volume) -> None:
+    """Initialize a fresh private state directory and config.json."""
+    state_path = _normalize_state(state)
+    valid_port = _validate_port(port)
+
+    if state_path.is_symlink():
+        raise ConfigError("state directory must not be a symlink")
+    if state_path.exists() and not state_path.is_dir():
+        raise ConfigError("state path exists and is not a directory")
+    config_path = state_path / CONFIG_FILENAME
+    if config_path.exists() or config_path.is_symlink():
+        raise ConfigError("config already exists; refusing to overwrite")
+    if state_path.exists() and any(state_path.iterdir()):
+        raise ConfigError("state directory is not empty; refusing existing or legacy state")
+
+    pinned = pin_root(root, probe=probe)
+    _check_separation(state_path, [pinned])
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "roots": [pinned],
+        "port": valid_port,
+        "token": secrets.token_urlsafe(32),
+    }
+
+    state_path.mkdir(parents=True, exist_ok=True)
+    os.chmod(state_path, 0o700)
+    _write_private_json(config_path, payload)
+
+
+def load(state: Path) -> dict:
+    """Load and validate an initialized state directory's config.json."""
+    state_path = _normalize_state(state)
+    if state_path.is_symlink() or not state_path.is_dir():
+        raise ConfigError("initialized state directory does not exist")
+
+    config_path = state_path / CONFIG_FILENAME
+    if config_path.is_symlink() or not config_path.is_file():
+        raise ConfigError("missing config.json in state directory")
+
+    for item in (state_path, config_path):
+        st = item.stat()
+        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise ConfigError("state and config must be private to the current user")
+    try:
+        raw = config_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ConfigError("invalid config.json") from exc
+
+    if not isinstance(data, dict):
+        raise ConfigError("config.json must contain a JSON object")
+    if data.get("schema_version") != SCHEMA_VERSION:
+        raise ConfigError("unsupported or legacy config schema_version")
+    if set(data.keys()) != {"schema_version", "roots", "port", "token"}:
+        raise ConfigError("unexpected fields in config.json")
+
+    roots = _validate_roots(data.get("roots"))
+    _check_separation(state_path, roots)
+    port = _validate_port(data.get("port"))
+    token = data.get("token")
+    if not isinstance(token, str) or not token:
+        raise ConfigError("config token must be a nonempty string")
+
+    return {
+        "roots": roots,
+        "port": port,
+        "token": token,
+    }

@@ -1,0 +1,45 @@
+# Byte-compiled / Python packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Native build outputs
+.build/
+*.o
+*.dSYM/
+
+# Runtime state, databases, and samples
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+*.torrent
+*.log
+config.json
+state/
+.state/
+tmp/
+
+# Secrets and local env
+.env
+.env.*
+*.pem
+*.key
+
+# macOS metadata
+.DS_Store
+._*

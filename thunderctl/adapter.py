@@ -1,0 +1,300 @@
+"""Thunder app adapter for read-only task inspection and guarded torrent delivery."""
+
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from .storage import helper
+
+_THUNDER_APP = Path("/Applications/Thunder.app")
+_THUNDER_PLIST = _THUNDER_APP / "Contents/Info.plist"
+_OPEN_BIN = Path("/usr/bin/open")
+_EXPECTED_SHORT_VERSION = "5.80.8"
+_EXPECTED_BUILD_VERSION = "66675"
+_PREF_KEYS = ("silentCreatingBTTask", "LastSavePath")
+_RECOVERY_FILENAME = "adapter-recovery.json"
+
+
+def _has_nonempty_select_set(value: Any) -> bool:
+    return (isinstance(value, list) and bool(value)
+            and all(type(n) is int and n >= 0 for n in value)
+            and len(set(value)) == len(value))
+
+
+def _normalize_pref_entry(entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict) or not isinstance(entry.get("present"), bool):
+        raise RuntimeError("invalid preference entry")
+    if entry["present"]:
+        if "value" not in entry:
+            raise RuntimeError("missing preference value")
+        return {"present": True, "value": entry["value"]}
+    return {"present": False, "value": None}
+
+
+def _entry_equal(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    if left["present"] is not right["present"]:
+        return False
+    if not left["present"]:
+        return True
+    lv, rv = left["value"], right["value"]
+    if isinstance(lv, bool) or isinstance(rv, bool):
+        return type(lv) is type(rv) and lv == rv
+    return lv == rv
+
+
+def _write_recovery_log(path: Path, original: dict[str, Any], expected: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    payload = json.dumps({"version": 1, "original": original, "expected": expected}, sort_keys=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(tmp, path)
+        tmp.unlink()
+    except BaseException:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+class Thunder:
+    """Side-effect-free adapter for Thunder 5.80.8 (66675)."""
+
+    def __init__(
+        self,
+        state: Path | None = None,
+        *,
+        plist_path: Path | None = None,
+        db_path: Path | None = None,
+        app_path: Path | None = None,
+        runtime_helper: Path | None = None,
+        prefs_helper: Path | None = None,
+        launch_agents_dir: Path | None = None,
+        wait_timeout: float = 3.0,
+        poll_interval: float = 0.25,
+    ) -> None:
+        self._state = Path(state) if state is not None else None
+        self._plist_path = Path(plist_path) if plist_path is not None else None
+        self._db_path_override = Path(db_path) if db_path is not None else None
+        self._app_path = Path(app_path) if app_path is not None else None
+        self._runtime_helper = Path(runtime_helper) if runtime_helper is not None else None
+        self._prefs_helper = Path(prefs_helper) if prefs_helper is not None else None
+        self._launch_agents_dir_override = Path(launch_agents_dir) if launch_agents_dir is not None else None
+        self._wait_timeout = float(wait_timeout)
+        self._poll_interval = float(poll_interval)
+
+    def _state_dir(self) -> Path:
+        return self._state if self._state is not None else (Path.home() / "Library/Application Support/thunderctl-public")
+
+    def _recovery_path(self) -> Path:
+        return self._state_dir() / _RECOVERY_FILENAME
+
+    def _db_path(self) -> Path:
+        return self._db_path_override or (Path.home() / "Library/Application Support/Thunder/etm3/etm_map.db")
+
+    def _launch_agents_dir(self) -> Path:
+        return self._launch_agents_dir_override or (Path.home() / "Library/LaunchAgents")
+
+    def _helper_path(self, override: Path | None, name: str) -> Path:
+        if override is not None:
+            return override
+        return helper(name)
+
+    def _check_version(self) -> None:
+        plist = self._plist_path or _THUNDER_PLIST
+        try:
+            with plist.open("rb") as handle:
+                info = plistlib.load(handle)
+        except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+            raise RuntimeError("unable to read Thunder Info.plist") from exc
+        if (
+            not isinstance(info, dict)
+            or info.get("CFBundleShortVersionString") != _EXPECTED_SHORT_VERSION
+            or str(info.get("CFBundleVersion", "")) != _EXPECTED_BUILD_VERSION
+        ):
+            raise RuntimeError("unsupported Thunder version")
+
+    def _read_tasks(self) -> list[tuple[Any, Any, Any, Any, Any]]:
+        self._check_version()
+        uri = f"{self._db_path().absolute().as_uri()}?mode=ro"
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        except sqlite3.Error as exc:
+            raise RuntimeError("unable to open Thunder database read-only") from exc
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            return conn.execute("SELECT taskid,type,state,create_param,in_rubbish FROM etm_task").fetchall()
+        except sqlite3.Error as exc:
+            raise RuntimeError("unable to query Thunder tasks") from exc
+        finally:
+            conn.close()
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Return all task ids, associating BT tasks with non-empty hash, path, and select_set."""
+        tasks: list[dict[str, Any]] = []
+        for task_id, task_type, _, create_param, recycled in self._read_tasks():
+            try:
+                params = json.loads(create_param)
+            except (TypeError, ValueError):
+                params = {}
+            if not isinstance(params, dict):
+                params = {}
+            btih, dest = params.get("info_hash"), params.get("download_path")
+            live = recycled not in (1, "1")
+            tasks.append({
+                "task_id": int(task_id),
+                "btih": btih.lower() if live and isinstance(btih, str) else "",
+                "directory": dest if live and isinstance(dest, str) else "",
+                "eligible": (live and task_type == 1 and isinstance(dest, str) and Path(dest).is_absolute()
+                             and isinstance(btih, str) and len(btih) == 40
+                             and _has_nonempty_select_set(params.get("select_set"))),
+            })
+        return tasks
+
+    def status(self, task_id: int) -> dict[str, int]:
+        """Return raw SQLite task state or raise KeyError if absent."""
+        if isinstance(task_id, bool) or not isinstance(task_id, int):
+            raise KeyError(task_id)
+        for row_id, _task_type, raw_state, _create_param, _recycled in self._read_tasks():
+            if not isinstance(row_id, bool) and row_id == task_id:
+                return {"task_id": int(row_id), "raw_state": int(raw_state)}
+        raise KeyError(task_id)
+
+    def _run_helper(self, cmd: list[str], *, stdin_obj: dict[str, Any] | None = None) -> str:
+        text_in = json.dumps(stdin_obj) if stdin_obj is not None else None
+        try:
+            proc = subprocess.run(cmd, input=text_in, text=True, capture_output=True, timeout=10, check=False)
+        except OSError as exc:
+            raise RuntimeError(f"failed to execute {cmd[0]}") from exc
+        if proc.returncode != 0:
+            raise RuntimeError(f"helper {cmd[0]} failed with exit code {proc.returncode}")
+        return proc.stdout
+
+    def _check_session(self) -> None:
+        helper = self._helper_path(self._runtime_helper, "thunder-runtime-helper")
+        try:
+            session = json.loads(self._run_helper([str(helper), "session"]))
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("invalid runtime helper output") from exc
+        if not isinstance(session, dict) or not (
+            session.get("available") is True
+            and session.get("on_console") is True
+            and session.get("login_done") is True
+            and session.get("thunder_running") is True
+            and session.get("locked") is False
+        ):
+            raise RuntimeError("Thunder session is not ready for delivery")
+
+    def _check_no_legacy_agent(self) -> None:
+        agents_dir = self._launch_agents_dir()
+        for name in ("local.xunleicli.agent.plist", "local.xunleicli.agent"):
+            candidate = agents_dir / name
+            if candidate.exists() or candidate.is_symlink():
+                raise RuntimeError("legacy LaunchAgent local.xunleicli.agent is present")
+
+    def _read_prefs(self) -> dict[str, dict[str, Any]]:
+        helper = self._helper_path(self._prefs_helper, "thunder-prefs-helper")
+        try:
+            data = json.loads(self._run_helper([str(helper), "read"]))
+            if not isinstance(data, dict):
+                raise ValueError("prefs output must be an object")
+            return {k: _normalize_pref_entry(data[k]) for k in _PREF_KEYS}
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError("invalid prefs helper read output") from exc
+
+    def _write_prefs(self, prefs: dict[str, dict[str, Any]]) -> None:
+        helper = self._helper_path(self._prefs_helper, "thunder-prefs-helper")
+        payload = {k: _normalize_pref_entry(prefs[k]) for k in _PREF_KEYS}
+        self._run_helper([str(helper), "write"], stdin_obj=payload)
+
+    def _restore_prefs(
+        self, original: dict[str, dict[str, Any]], expected: dict[str, dict[str, Any]]
+    ) -> None:
+        current = self._read_prefs()
+        to_restore = [k for k in _PREF_KEYS if _entry_equal(current[k], expected[k])]
+        if not to_restore:
+            return
+        payload = {k: (original[k] if k in to_restore else current[k]) for k in _PREF_KEYS}
+        self._write_prefs(payload)
+        after = self._read_prefs()
+        for k in to_restore:
+            if not _entry_equal(after[k], original[k]):
+                raise RuntimeError(f"failed to verify restored preference {k}")
+
+    def _wait_for_directory(self, target_dir: str) -> None:
+        deadline = time.monotonic() + max(0.0, self._wait_timeout)
+        while True:
+            if any(item["directory"] == target_dir for item in self.snapshot()):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(max(0.0, self._poll_interval), remaining))
+
+    def preflight(self) -> None:
+        """Fail closed before starting an enabled worker. Never modify preferences here."""
+        self._check_no_legacy_agent()
+        self._check_version()
+        self._check_session()
+        if self._recovery_path().exists() or self._recovery_path().is_symlink():
+            raise RuntimeError("pending preference recovery; review before enabling dispatch")
+        self._read_tasks()
+
+    def deliver(self, torrent_path: Path, directory: str) -> None:
+        """Temporarily set Thunder BT prefs, open torrent, and safely restore prefs."""
+        torrent = Path(torrent_path)
+        if not torrent.is_file():
+            raise FileNotFoundError(f"torrent file not found: {torrent}")
+        if not isinstance(directory, (str, os.PathLike)) or not str(directory):
+            raise ValueError("directory must be non-empty")
+        dest = Path(directory)
+        if not dest.is_absolute():
+            raise ValueError("directory must be an absolute path")
+        target_dir = str(dest)
+
+        self._check_version()
+        self._check_session()
+        self._check_no_legacy_agent()
+
+        rec_path = self._recovery_path()
+        if rec_path.exists() or rec_path.is_symlink():
+            raise RuntimeError("pending preference recovery; manual review required")
+
+        original = self._read_prefs()
+        expected = {
+            "silentCreatingBTTask": {"present": True, "value": True},
+            "LastSavePath": {"present": True, "value": target_dir},
+        }
+        _write_recovery_log(rec_path, original, expected)
+        try:
+            self._write_prefs(expected)
+            actual = self._read_prefs()
+            if not all(_entry_equal(actual[k], expected[k]) for k in _PREF_KEYS):
+                raise RuntimeError("preferences write verification failed")
+            self._check_session()
+            app = str(self._app_path or _THUNDER_APP)
+            try:
+                proc = subprocess.run(
+                    [str(_OPEN_BIN), "-g", "-a", app, str(torrent)],
+                    capture_output=True,
+                    text=True,
+                    check=False, timeout=10,
+                )
+            except OSError as exc:
+                raise RuntimeError("failed to execute open") from exc
+            if proc.returncode != 0:
+                raise RuntimeError(f"open failed with exit code {proc.returncode}")
+            self._wait_for_directory(target_dir)
+        finally:
+            self._restore_prefs(original, expected)
+            rec_path.unlink(missing_ok=True)
