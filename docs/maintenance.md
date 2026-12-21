@@ -6,9 +6,18 @@
 
 ## Safety / 安全
 
-- Store state on a private local filesystem. Never attach it to reports. No automatic retention policy. Admission counts queued and unknown bytes on the same volume, but does not reserve space for confirmed downloads.
-- If `adapter-recovery.json` remains, stop dispatch and review preferences manually. Restore only values still matching the recorded temporary settings. Never overwrite an external change or discard unresolved evidence. Concurrent manual task creation can make correlation unreliable.
-- 状态含敏感信息，不自动清理，不附在工单中。入队计入同卷排队和未确认任务，不为已确认下载预留磁盘。发现恢复日志时停止派发，人工核对偏好，仅恢复仍匹配临时值的项目。不要覆盖外部修改或丢弃未核实记录。避免并行手工建单。
+- Keep state private. No automatic retention. Avoid manual task creation or preference edits during dispatch or recovery. 状态含敏感信息，不自动清理，不附在工单中。派发和恢复期间不要手工建单或更改偏好。
+- Admission counts queued, unknown and confirmed bytes on the same volume. Dispatch rechecks earlier confirmed downloads. Release their budget only on matching ID, hash, directory, selection, finished parent and fully downloaded and checked bytes equal to the request size. With dispatch off or missing evidence, count the full size. This may overestimate usage; it is not a physical reservation or content verification.
+- 入队计入同卷排队、未确认和已确认任务，派发前复查已确认任务。仅当任务 ID、哈希、目录、选集和完成证据一致且已下载、已校验字节都等于申请大小时解除预算。禁派发或缺证据时保守计全量，可能高估；不等于磁盘预留或内容校验。
+
+## Stopped server / 停服维护
+
+Default account state only. Stop `serve` first; never start dispatch to troubleshoot. 仅限默认状态目录，先停服，不要为排障开启派发。
+
+1. `thunderctl recover` previews preference recovery without writing preferences. `clean` means no journal. `restore_needed` or `already_restored`: review the journal privately. Only after confirmation, `thunderctl recover --apply` restores matching temporary preferences and removes the journal after verification. On `conflict` or error, preserve evidence and stop. No delivery or queue change.
+2. `thunderctl reconcile ID --standalone` checks one unknown receipt against the read-only vendor database without starting a worker. If still unknown, do not resend or change the key.
+
+先用 `recover` 预览；没有日志时返回 `clean`。如需恢复或偏好已恢复但日志仍在，私下核实后才用 `recover --apply`，验证通过才清理日志。冲突或出错时停下保留证据。恢复偏好不会解除未确认状态；另用 `reconcile ID --standalone` 单次只读核对迅雷、更新本地回执，仍未确认不重投。
 
 ## Release checks / 发布前检查
 

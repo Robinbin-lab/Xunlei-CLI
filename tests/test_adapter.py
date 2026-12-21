@@ -29,7 +29,7 @@ def _create_db(path: Path, rows: list[tuple[int, int, int, str]]) -> None:
     conn = sqlite3.connect(path)
     try:
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS etm_task (taskid INTEGER PRIMARY KEY, type INTEGER, state INTEGER, create_param TEXT, in_rubbish INTEGER DEFAULT 0)"
+            "CREATE TABLE IF NOT EXISTS etm_task (taskid INTEGER PRIMARY KEY, type INTEGER, state INTEGER, create_param TEXT, in_rubbish INTEGER DEFAULT 0, finish_time INTEGER, bt_task_info TEXT)"
         )
         conn.executemany("INSERT INTO etm_task (taskid, type, state, create_param) VALUES (?, ?, ?, ?)", rows)
         conn.commit()
@@ -230,7 +230,7 @@ class ThunderAdapterTests(unittest.TestCase):
         self.assertIn("?mode=ro", opened_uris[0][0])
         self.assertEqual(
             executed_sql,
-            ["PRAGMA query_only = ON", "SELECT taskid,type,state,create_param,in_rubbish FROM etm_task"],
+            ["PRAGMA query_only = ON", "SELECT taskid,type,state,create_param,in_rubbish,finish_time,bt_task_info FROM etm_task"],
         )
         self.assertEqual(closed_flags, [True])
 
@@ -295,7 +295,7 @@ class ThunderAdapterTests(unittest.TestCase):
             conn = sqlite3.connect(self.db_path)
             try:
                 conn.execute(
-                    "INSERT INTO etm_task VALUES (?, ?, ?, ?, 0)",
+                    "INSERT INTO etm_task VALUES (?, ?, ?, ?, 0, NULL, NULL)",
                     (
                         77,
                         1,
@@ -381,6 +381,39 @@ class ThunderAdapterTests(unittest.TestCase):
                 adapter.deliver(self.torrent_path, "/example/Media/Target")
 
         self.assertTrue((self.state_dir / "adapter-recovery.json").is_file())
+
+    def test_completed_bytes_require_consistent_evidence(self):
+        params = dict(select_set=[0], info_hash='a'*40, download_path='/example/task')
+        details = dict(subtask=[dict(index=0, is_select=1, state=3, file_size=5, download_size=5, checked_size=5)])
+        _create_db(self.db_path, [(1, 1, 3, json.dumps(params))])
+        adapter = self._make_adapter()
+        self.assertIsNone(adapter.snapshot()[0]['completed_bytes'])
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute('UPDATE etm_task SET finish_time=1, bt_task_info=?', (json.dumps(details),))
+        self.assertEqual(adapter.snapshot()[0]['completed_bytes'], 5)
+
+    def test_recover_preview_conflict_and_verified_apply(self):
+        from thunderctl.adapter import _write_recovery_log
+        adapter = self._make_adapter()
+        env = FakeThunderEnv(self.db_path, state_dir=self.state_dir)
+        path = self.state_dir / 'adapter-recovery.json'
+        original = env.prefs
+        expected = {'silentCreatingBTTask': {'present': True, 'value': True},
+                    'LastSavePath': {'present': True, 'value': '/example/target'}}
+        _write_recovery_log(path, original, expected)
+        with mock.patch('thunderctl.adapter.subprocess.run', side_effect=env):
+            self.assertEqual(adapter.recover(), 'already_restored')
+            env.prefs = dict(expected, LastSavePath={'present': True, 'value': '/example/external'})
+            self.assertEqual(adapter.recover(apply=True), 'conflict')
+            env.prefs = expected
+            self.assertEqual(adapter.recover(), 'restore_needed')
+            self.assertTrue(path.exists())
+            self.assertNotIn('prefs_write', [c[0] for c in env.calls])
+            self.assertEqual(adapter.recover(apply=True), 'resolved')
+            self.assertFalse(path.exists())
+            self.assertEqual(env.prefs, original)
+            self.assertEqual(adapter.recover(), 'clean')
+            self.assertNotIn('open', [c[0] for c in env.calls])
 
     def test_deliver_crash_recovery_log_blocks_corrupt_and_valid(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)

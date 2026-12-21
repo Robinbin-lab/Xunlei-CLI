@@ -70,7 +70,7 @@ Stop testing immediately (`Ctrl+C` on `serve`) and **do not** re-enable dispatch
 
 - [ ] **Step 5 — No Auto-Resend & Reconciliation Rule / 禁止自动重投与对账规则**
   1. **Rule check:** On any timeout, HTTP/CLI error, or `"state": "unknown"`, **never** auto-resend or change `--key`.
-  2. For `unknown`, stop and retain evidence. Reconciliation requires an enabled adapter (503 otherwise); never restart dispatch just to reconcile. 未确认时停机保留证据，不为对账重启派发。
+   2. For `unknown`, stop and retain evidence. Use `thunderctl reconcile <REQ_ID> --standalone` once after shutdown. 未确认时停服保留证据，单次对账，不为对账重启派发。
 
 - [ ] **Step 6 — Screen Lock / Session Guard Check / 锁屏与会话守卫核查**
   1. Verify `.build/thunder-runtime-helper session` reports `available: true`, `on_console: true`, `login_done: true`, `thunder_running: true`, `locked: false` when unlocked.

@@ -191,6 +191,27 @@ class QueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.queue.enqueue(raw, str(claimed / "nested"), "k-excl-3")
 
+    def test_confirmed_budget_requires_matching_completion_and_rechecks(self):
+        from unittest.mock import Mock, patch
+        one, two = (str(self.root_dir / name) for name in ('one', 'two'))
+        self.queue.enqueue(_make_torrent(b'one')[0], one, 'first')
+        self.assertEqual(self.queue.tick(self.adapter, dispatch=True)['state'], 'confirmed')
+        task = self.adapter.tasks[0]
+        raw = _make_torrent(b'two')[0]
+        with patch('thunderctl.storage.shutil.disk_usage', return_value=Mock(free=67108864 + 5000)):
+            with self.assertRaisesRegex(ValueError, 'capacity'):
+                self.queue.enqueue(raw, two, 'second')
+            q = Queue(self.state_dir, [self.pinned], probe=self.probe, capacity_snapshot=self.adapter.snapshot)
+            task.update(eligible=True, completed_bytes=4096)
+            for change in [dict(eligible=False), dict(completed_bytes=4095), dict(directory=two),
+                           dict(btih=''), dict(task_id=999)]:
+                with patch.dict(task, change), self.assertRaisesRegex(ValueError, 'capacity'):
+                    q.enqueue(raw, two, 'second')
+            q.enqueue(raw, two, 'second')
+            task['completed_bytes'] = None
+            self.assertEqual(q.tick(self.adapter, dispatch=True)['state'], 'failed')
+            self.assertEqual(len(self.adapter.deliver_calls), 1)
+
     def test_pending_budget_duplicate_and_preflight(self):
         from unittest.mock import Mock, patch
         dest = self.root_dir / "one"

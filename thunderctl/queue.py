@@ -96,7 +96,9 @@ def _correlate(
 class Queue:
     """Durable SQLite queue with idempotency, exclusive empty dirs, and unknown-blocking."""
 
-    def __init__(self, state: Path, roots: list, *, probe: Callable[[Path], dict] = volume) -> None:
+    def __init__(self, state: Path, roots: list, *, probe: Callable[[Path], dict] = volume,
+                 capacity_snapshot: Optional[Callable] = None) -> None:
+        self.capacity_snapshot = capacity_snapshot
         self.state_dir, self.roots, self.probe = Path(state), list(roots), probe
         self.torrents_dir = self.state_dir / "torrents"
         self.db_path = self.state_dir / "queue.db"
@@ -144,6 +146,33 @@ class Queue:
             raise ValueError("directory path exceeds 245 UTF-8 bytes")
         return norm_dir
 
+    def _reserved(self, conn, directory, *, tasks=None):
+        """Admission counts all prior claims; the FIFO head ignores later queued jobs."""
+        _, root = storage.destination_root(directory, self.roots)
+        admission = tasks is None
+        by_id = None
+        reserved = 0
+        sql = "SELECT state, task_id, btih, directory, total_size FROM requests WHERE state != 'failed'"
+        for row in conn.execute(sql):
+            if not admission and row["state"] == "queued":
+                continue
+            _, pinned = storage.destination_root(row["directory"], self.roots)
+            if pinned["volume_uuid"] != root["volume_uuid"]:
+                continue
+            if row["state"] == "confirmed":
+                if by_id is None:
+                    if admission:
+                        tasks = _parse_snapshot(self.capacity_snapshot()) if self.capacity_snapshot else []
+                    by_id = {item["task_id"]: item for item in tasks}
+                task = by_id.get(row["task_id"], {})
+                size = task.get("completed_bytes")
+                if (task.get("eligible") is True and task.get("btih") == row["btih"]
+                        and task.get("directory") == row["directory"]
+                        and type(size) is int and size == row["total_size"]):
+                    continue
+            reserved += row["total_size"]
+        return reserved
+
     def enqueue(self, raw: bytes, directory: str, key: str) -> Dict[str, Any]:
         """Validate and atomically enqueue a torrent request with idempotency."""
         if not isinstance(raw, bytes) or not raw:
@@ -172,17 +201,12 @@ class Queue:
                     return _receipt(row["request_id"], row["state"], row["task_id"], reused=True)
                 raise ValueError("idempotency key conflict")
 
-            _, root = storage.destination_root(directory, self.roots)
-            pending = 0
-            for other in conn.execute("SELECT directory, btih, state, total_size FROM requests WHERE state != 'failed'"):
+            for other in conn.execute("SELECT directory, btih FROM requests WHERE state != 'failed'"):
                 if other["btih"] == btih:
                     raise ValueError("torrent already claimed")
                 if _paths_overlap(norm_dir, other["directory"]):
                     raise ValueError("directory is already claimed by another request")
-                if other["state"] in ("queued", "unknown"):
-                    _, pinned = storage.destination_root(other["directory"], self.roots)
-                    if pinned["volume_uuid"] == root["volume_uuid"]:
-                        pending += other["total_size"]
+            pending = self._reserved(conn, directory)
             validated_dir = self._validate_dir(directory, needed + pending, create=False)
 
             request_id = uuid.uuid4().hex
@@ -256,7 +280,9 @@ class Queue:
                         raise ValueError("existing task conflict")
                 if len(norm_dir.encode("utf-8")) > _MAX_DIR_BYTES:
                     raise ValueError("directory path exceeds 245 UTF-8 bytes")
-                norm_dir = self._validate_dir(norm_dir, row["total_size"], create=True)
+                with contextlib.closing(self._connect()) as conn:
+                    reserved = self._reserved(conn, norm_dir, tasks=tasks)
+                norm_dir = self._validate_dir(norm_dir, row["total_size"] + reserved, create=True)
             except (ValueError, OSError):
                 with contextlib.closing(self._connect()) as conn:
                     conn.execute("BEGIN IMMEDIATE")

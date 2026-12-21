@@ -6,11 +6,13 @@ import json
 import os
 import plistlib
 import sqlite3
+import stat
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
+from .completion import completed_size
 from .storage import helper
 
 _THUNDER_APP = Path("/Applications/Thunder.app")
@@ -124,7 +126,7 @@ class Thunder:
         ):
             raise RuntimeError("unsupported Thunder version")
 
-    def _read_tasks(self) -> list[tuple[Any, Any, Any, Any, Any]]:
+    def _read_tasks(self) -> list[tuple[Any, ...]]:
         self._check_version()
         uri = f"{self._db_path().absolute().as_uri()}?mode=ro"
         try:
@@ -133,7 +135,7 @@ class Thunder:
             raise RuntimeError("unable to open Thunder database read-only") from exc
         try:
             conn.execute("PRAGMA query_only = ON")
-            return conn.execute("SELECT taskid,type,state,create_param,in_rubbish FROM etm_task").fetchall()
+            return conn.execute("SELECT taskid,type,state,create_param,in_rubbish,finish_time,bt_task_info FROM etm_task").fetchall()
         except sqlite3.Error as exc:
             raise RuntimeError("unable to query Thunder tasks") from exc
         finally:
@@ -142,7 +144,7 @@ class Thunder:
     def snapshot(self) -> list[dict[str, Any]]:
         """Return all task ids, associating BT tasks with non-empty hash, path, and select_set."""
         tasks: list[dict[str, Any]] = []
-        for task_id, task_type, _, create_param, recycled in self._read_tasks():
+        for task_id, task_type, state, create_param, recycled, finish, details in self._read_tasks():
             try:
                 params = json.loads(create_param)
             except (TypeError, ValueError):
@@ -155,6 +157,8 @@ class Thunder:
                 "task_id": int(task_id),
                 "btih": btih.lower() if live and isinstance(btih, str) else "",
                 "directory": dest if live and isinstance(dest, str) else "",
+                "completed_bytes": (completed_size(state, finish, params.get("select_set"), details)
+                                    if recycled in (0, "0") and task_type == 1 else None),
                 "eligible": (live and task_type == 1 and isinstance(dest, str) and Path(dest).is_absolute()
                              and isinstance(btih, str) and len(btih) == 40
                              and _has_nonempty_select_set(params.get("select_set"))),
@@ -165,7 +169,7 @@ class Thunder:
         """Return raw SQLite task state or raise KeyError if absent."""
         if isinstance(task_id, bool) or not isinstance(task_id, int):
             raise KeyError(task_id)
-        for row_id, _task_type, raw_state, _create_param, _recycled in self._read_tasks():
+        for row_id, _task_type, raw_state, *_ in self._read_tasks():
             if not isinstance(row_id, bool) and row_id == task_id:
                 return {"task_id": int(row_id), "raw_state": int(raw_state)}
         raise KeyError(task_id)
@@ -230,6 +234,50 @@ class Thunder:
         for k in to_restore:
             if not _entry_equal(after[k], original[k]):
                 raise RuntimeError(f"failed to verify restored preference {k}")
+
+    def recover(self, *, apply: bool = False) -> str:
+        """Inspect a crash journal, optionally restore and verify. Never deliver."""
+        path = self._recovery_path()
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return "clean"
+        with os.fdopen(fd, "rb") as handle:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                    or st.st_mode & 0o077 or st.st_size > 65536):
+                raise RuntimeError("unsafe journal")
+            data = json.loads(handle.read(65537))
+        if type(data.get("version")) is not int or data["version"] != 1:
+            raise RuntimeError("unknown journal version")
+        original, expected = ({k: _normalize_pref_entry(data[name][k]) for k in _PREF_KEYS}
+                              for name in ("original", "expected"))
+        for key, kind in zip(_PREF_KEYS, (bool, str)):
+            for pair in (original, expected):
+                if pair[key]["present"] and type(pair[key]["value"]) is not kind:
+                    raise RuntimeError("invalid preference type")
+        target = expected["LastSavePath"]["value"]
+        if expected["silentCreatingBTTask"]["value"] is not True or not target or not Path(target).is_absolute():
+            raise RuntimeError("invalid temporary preferences")
+        self._check_no_legacy_agent()
+        self._check_version()
+        self._check_session()
+        current = self._read_prefs()
+        if any(not (_entry_equal(current[k], original[k]) or _entry_equal(current[k], expected[k]))
+               for k in _PREF_KEYS):
+            return "conflict"
+        changed = any(not _entry_equal(current[k], original[k]) for k in _PREF_KEYS)
+        if not apply:
+            return "restore_needed" if changed else "already_restored"
+        if changed:
+            self._restore_prefs(original, expected)
+        after = self._read_prefs()
+        if not all(_entry_equal(after[k], original[k]) for k in _PREF_KEYS):
+            return "conflict"
+        if not os.path.samestat(st, path.lstat()):
+            raise RuntimeError("journal replaced")
+        path.unlink()
+        return "resolved"
 
     def _wait_for_directory(self, target_dir: str) -> None:
         deadline = time.monotonic() + max(0.0, self._wait_timeout)

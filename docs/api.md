@@ -152,5 +152,7 @@ Global options / 全局参数: `--state PATH`, `--version`
 | `add FILE --dir ABS --key KEY` | Submit local v1 `.torrent` (`<= 1 MiB`) / 提交本地 v1 种子 |
 | `request ID` | Query `GET /v1/requests/{id}` / 查询请求回执 |
 | `reconcile ID` | Call `POST /v1/requests/{id}/reconcile` / 只读核对请求 |
+| `reconcile ID --standalone` | With server stopped, read the vendor snapshot once and update only the local receipt / 停服后单次对账，不派发 |
+| `recover [--apply]` | With server stopped, preview or explicitly restore preferences / 停服后预览，显式指定 `--apply` 才恢复偏好 |
 | `status TASK_ID` | Query `GET /v1/status/{task_id}` / 查询任务状态 |
 | `inspect FILE` | Locally validate v1 `.torrent` (`<= 1 MiB`) and output `btih` and `total_size` / 本地校验种子 |

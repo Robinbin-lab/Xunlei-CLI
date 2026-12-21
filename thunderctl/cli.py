@@ -160,6 +160,37 @@ def _release_instance_lock(fd: int) -> None:
     os.close(fd)
 
 
+def _require_account_state(state: Path) -> None:
+    # Preferences, unresolved deliveries and the recovery log belong to one account.
+    import pwd
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if Path.home() != home or state != home / "Library/Application Support/thunderctl-public":
+        raise CliError("adapter requires the account default state and HOME")
+
+
+def _maintenance(args: argparse.Namespace) -> int:
+    from .adapter import Thunder
+    from .queue import Queue
+
+    state = Path(args.state).expanduser()
+    _require_account_state(state)
+    cfg = config.load(state)
+    fd = _acquire_instance_lock(state)
+    try:
+        adapter = Thunder(state=state)
+        if args.command == "recover":
+            result = {"recovery": adapter.recover(apply=args.apply)}
+        else:
+            if not (state / "queue.db").is_file():
+                raise CliError("no queue to reconcile")
+            result = Queue(state, cfg["roots"]).reconcile(args.request_id, adapter)
+        ok = result.get("recovery") != "conflict"
+        _emit({"schema_version": SCHEMA_VERSION, "ok": ok, **result})
+        return 0 if ok else 1
+    finally:
+        _release_instance_lock(fd)
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     from . import api, queue
 
@@ -168,18 +199,12 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     dispatch = bool(args.enable_dispatch)
 
     if dispatch:
-        # Thunder preferences are per account, not per queue. A second state
-        # must not bypass the active lock, unknown receipts or recovery log.
-        import pwd
-        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        if Path.home() != home or state != home / "Library/Application Support/thunderctl-public":
-            raise CliError("dispatch requires the account default state and HOME")
+        _require_account_state(state)
     lock_fd = _acquire_instance_lock(state)
     stop_event = threading.Event()
     previous_handlers: dict[int, object] = {}
 
     try:
-        q = queue.Queue(state, cfg["roots"])
         if dispatch:
             from .adapter import Thunder
 
@@ -188,6 +213,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         else:
             adapter = None
 
+        q = queue.Queue(state, cfg["roots"], capacity_snapshot=adapter.snapshot if adapter else None)
         server = api.make_server(
             state,
             q,
@@ -288,7 +314,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_rec = subparsers.add_parser("reconcile", parents=[state_parent], help="reconcile request state")
     p_rec.add_argument("request_id", metavar="ID", help="request ID")
-    p_rec.set_defaults(handler=_client)
+    p_rec.add_argument("--standalone", action="store_true", help="check once with serve stopped; never dispatch")
+    p_rec.set_defaults(handler=lambda ns: _maintenance(ns) if ns.standalone else _client(ns))
+
+    recovery = subparsers.add_parser("recover", parents=[state_parent], help="preview preference recovery")
+    recovery.add_argument("--apply", action="store_true", help="restore and verify pending preferences")
+    recovery.set_defaults(handler=_maintenance)
 
     p_status = subparsers.add_parser("status", parents=[state_parent], help="query adapter task status")
     p_status.add_argument("task_id", metavar="TASK_ID", type=int, help="numeric task ID")
