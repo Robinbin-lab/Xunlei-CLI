@@ -207,11 +207,8 @@ def install(
     for rel_dir in MANAGED_DIRS:
         (prefix / rel_dir).mkdir(parents=True, exist_ok=True)
 
-    new_files: dict[str, str] = {}
-    for rel_path, data, mode in payload:
-        target = prefix / rel_path
-        _write_atomic(target, data, mode)
-        new_files[rel_path] = _sha256_bytes(data)
+    new_files = {rel: _sha256_bytes(data) for rel, data, _ in payload}
+    obsolete = []
 
     if existing_manifest is not None:
         for old_rel, old_hash in existing_manifest.items():
@@ -224,7 +221,7 @@ def install(
                 and old_target.is_file()
                 and _sha256_file(old_target) == old_hash
             ):
-                old_target.unlink()
+                obsolete.append(old_target)
 
     manifest_data = {
         "app": MANIFEST_APP,
@@ -232,7 +229,33 @@ def install(
         "files": dict(sorted(new_files.items())),
     }
     manifest_bytes = (json.dumps(manifest_data, indent=2) + "\n").encode("utf-8")
-    _write_atomic(manifest_path, manifest_bytes, 0o644)
+    # Keep a small in-memory journal for ordinary write/rename failures. This
+    # does not provide crash recovery. Never touch the user's state directory.
+    changes = [(prefix / rel, data, mode) for rel, data, mode in payload]
+    changes.extend((path, None, 0) for path in obsolete)
+    changes.append((manifest_path, manifest_bytes, 0o644))
+    journal = []
+    try:
+        for path, data, mode in changes:
+            prior = (path.read_bytes(), path.stat().st_mode & 0o777) if path.exists() else None
+            if data is None:
+                path.unlink()
+            else:
+                _write_atomic(path, data, mode)
+            journal.append((path, prior))
+    except OSError as exc:
+        failed = False
+        for path, prior in reversed(journal):
+            try:
+                if prior is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    _write_atomic(path, *prior)
+            except OSError:
+                failed = True
+        if failed:
+            raise InstallError('rollback incomplete; inspect the prefix before use') from exc
+        raise InstallError('install failed; reverted file changes') from exc
 
     return {
         "ok": True,

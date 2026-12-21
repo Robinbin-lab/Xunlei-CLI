@@ -1,0 +1,132 @@
+# Agent Integration Guide / Agent 接入指南
+
+Default `serve` persists requests even with dispatch off. Enabling it later processes the backlog. Stop if disabled unless explicitly authorized to queue only. 默认仍持久入队，开启派发会处理积压；禁派发时除非明确要求只排队，否则停止。
+
+> **Target / 支持目标:** Running, unlocked Thunder `5.80.8` (build `66675`) on macOS (`0.1.0.dev0`, candidate not yet live-verified on physical hardware).
+> **Canonical Skill / 标准技能文件:** [`skills/thunderctl/SKILL.md`](../skills/thunderctl/SKILL.md)
+> **Protocol Reference / 协议参考:** [`docs/api.md`](api.md) | [`docs/maintenance.md`](maintenance.md)
+
+---
+
+## 1. Safety Boundaries / 安全边界
+
+All agents integrating `thunderctl` MUST obey four non-negotiable rules:
+
+所有接入 `thunderctl` 的 Agent 都必须遵守以下四条硬性红线：
+
+1. **No automatic dispatch / 禁止自动启用派发：** Never start `thunderctl serve --enable-dispatch` unless explicitly instructed by the user. Default `serve` keeps `dispatch_enabled: false`. Only the default account state (`~/Library/Application Support/thunderctl-public`) permits dispatch.
+   未经用户明确要求，严禁运行 `thunderctl serve --enable-dispatch`。默认 `serve` 保持 `dispatch_enabled: false`。仅默认账户状态目录允许派发。
+2. **No unauthorized enqueueing / 禁止未授权入队：** Never invoke `thunderctl add` or `POST /v1/requests` on your own initiative. Every enqueue requires explicit user authorization specifying the `.torrent` file, a dedicated empty directory under a pinned root (absolute path `<= 245` UTF-8 bytes), and an `idempotency_key`.
+   禁止擅自调用 `thunderctl add` 或 `POST /v1/requests`。每次入队都必须有用户对具体 `.torrent` 文件、固定根目录下的独占空目录（绝对路径不超过 245 UTF-8 字节）及幂等键的明确授权。
+3. **No credential leakage / 禁止凭据泄露：** `config.json` (`0600`) inside the state directory (`0700`) stores the API bearer token. Agents must never echo, log, commit, summarize, or print the token in transcripts or replies.
+   状态目录（`0700`）内的 `config.json`（`0600`）保存着 API Bearer 令牌。严禁在日志、终端回显、对话记录或回复中输出该令牌。
+4. **No blind retries / 禁止盲重试：** On any timeout, network error, or `unknown` receipt state, **never** invent a new `idempotency_key` and **never** re-enqueue. Inspect the existing `request_id` via `request` or run one `reconcile` (updates the local receipt only).
+   遇到超时、传输错误或 `unknown` 回执状态时，**严禁**更换 `idempotency_key` 重新入队；必须使用原 `request_id` 执行 `request` 查询或只读 `reconcile`。
+
+---
+
+## 2. `doctor` vs. `health` / 本地自检与服务探活
+
+- `thunderctl doctor` performs **local-only** configuration and root validation (`config.load` and `roots_ready`), alongside separate diagnostic fields (`service_online`, `dispatch_enabled`, `hints`, etc.). Its default JSON `"ok": true` means **only** that local configuration and pinned roots are normal. It does **not** mean `serve` is running or dispatch is enabled.
+- Always run `thunderctl health` (or `GET /v1/health`) to verify that the loopback HTTP server is reachable and to inspect `dispatch_enabled`.
+
+- `thunderctl doctor` 的默认 JSON 返回 `"ok": true` **仅代表**本地配置和固定根目录正常（`config.load` 与 `roots_ready` 通过），**不代表**服务已启动或派发已就绪（其余诊断字段如 `service_online`、`dispatch_enabled` 等独立报告）。
+- 仍须运行 `thunderctl health`（或请求 `GET /v1/health`）确认回环服务存活状态及 `dispatch_enabled` 开关。
+
+---
+
+## 3. Platform Integration / 各平台接入说明
+
+Keep `skills/thunderctl/SKILL.md` as the single source of truth. Refer to your tool's own configuration mechanism rather than assuming fixed user-home paths:
+
+建议始终以仓库内的 `skills/thunderctl/SKILL.md` 为单一真值来源，并按各工具当前支持的方式接入，避免硬编码未验证的用户目录路径：
+
+### Claude Code
+
+- **Project-local usage / 项目内接入：** Point Claude Code to `skills/thunderctl/SKILL.md` (for example by copying or linking the `skills/thunderctl` directory into the project's or user's configured Claude skills location, or referencing `skills/thunderctl/SKILL.md` and `docs/api.md` from the project instructions).
+- **Guardrails / 约束提示：** Require confirmation before `add` or `serve --enable-dispatch`, and ensure command-output rules forbid printing `config.json`.
+
+### Codex
+
+- **Skill attachment / 技能挂载：** Register or copy the `skills/thunderctl` folder (containing `SKILL.md`) into Codex's configured skills directory, or instruct Codex in your repository `AGENTS.md` to read `skills/thunderctl/SKILL.md` before calling `thunderctl`.
+- **Execution scope / 执行范围：** Prefer the CLI (`thunderctl` or `python3 -B -m thunderctl`) for `doctor`, `health`, `inspect`, `request`, `reconcile`, and `status` so tokens stay inside the CLI process rather than shell command arguments.
+
+### Antigravity
+
+- **Skill loading / 技能加载：** Add `skills/thunderctl/SKILL.md` to Antigravity's configured skill set (or reference `skills/thunderctl/SKILL.md` and `docs/api.md` directly in workspace rules).
+- **Approval boundaries / 审批边界：** Treat `doctor`, `health`, `inspect`, `request`, and `status` as read-only checks; keep `add`, `serve --enable-dispatch`, and `recover --apply` behind explicit user approval.
+
+---
+
+## 4. Safe CLI & HTTP Examples (Synthetic) / 安全 CLI 与 HTTP 示例
+
+By default all CLI commands (except `--help` and `--version`) emit JSON with `"schema_version": 1`. Examples below use synthetic values (`/example/storage/Downloads`, `./synthetic-example.torrent`, `req-example-001`, `127.0.0.1:18767`).
+
+除 `--help` 与 `--version` 外，所有 CLI 命令默认向标准输出打印含 `"schema_version": 1` 的 JSON。以下示例均为合成占位值。
+
+### CLI Workflow / CLI 示例
+
+```sh
+# 1. Verify local config and pinned roots; review other fields separately
+thunderctl doctor
+
+# 2. Verify loopback server liveness and dispatch_enabled
+thunderctl health
+
+# 3. Inspect local BitTorrent v1 .torrent (<= 1 MiB)
+thunderctl inspect ./synthetic-example.torrent
+
+# 4. Enqueue ONLY with explicit user authorization
+thunderctl add ./synthetic-example.torrent \
+  --dir /example/storage/Downloads \
+  --key req-example-001
+
+# 5. Query receipt / read-only reconcile / query adapter status
+thunderctl request 0123456789abcdef0123456789abcdef
+thunderctl reconcile 0123456789abcdef0123456789abcdef
+thunderctl status 1001
+```
+
+Stopped-server maintenance (only when `serve` is stopped; default account state only):
+
+停服维护命令（仅限 `serve` 已停止且使用默认账户状态目录时）：
+
+```sh
+# Preview preference recovery without modifying preferences
+thunderctl recover
+
+# Single read-only reconciliation against vendor snapshot without starting a worker
+thunderctl reconcile 0123456789abcdef0123456789abcdef --standalone
+```
+
+### Loopback HTTP Examples / 本地回环 HTTP 示例
+
+- Loopback only (`127.0.0.1:18767`), `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, and no `Origin` header may be sent (`403` otherwise).
+- All endpoints except `GET /v1/health` require `Authorization: Bearer <token>`. Never print or log `<token>`.
+- 仅限回环地址（`127.0.0.1:18767`），`Host` 须为 `127.0.0.1:<port>` 或 `localhost:<port>`，且不得携带 `Origin` 请求头。除 `GET /v1/health` 外均须提供 `Authorization: Bearer <token>`，严禁记录或打印真实令牌。
+
+```sh
+curl -q --noproxy '*' -fsS http://127.0.0.1:18767/v1/health
+```
+
+Prefer the CLI for authenticated operations. Never put credentials or torrent bytes in command arguments. For an embedded client with an in-memory private configuration / 鉴权优先用 CLI，不把令牌或种子放在命令行。以下示例仅供已在内存加载私密配置的本地客户端：
+
+```python
+import http.client
+import json
+
+def receipt(cfg, request_id):
+    import re
+    if not re.fullmatch('[0-9a-f]{32}', request_id):
+        raise ValueError('invalid request ID')
+    conn = http.client.HTTPConnection('127.0.0.1', cfg['port'], timeout=5)
+    try:
+        conn.request('GET', '/v1/requests/' + request_id,
+                     headers={'Authorization': 'Bearer ' + cfg['token']})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise RuntimeError('receipt unavailable')
+        return json.loads(response.read(65536))
+    finally:
+        conn.close()
+```

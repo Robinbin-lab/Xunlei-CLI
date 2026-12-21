@@ -142,11 +142,17 @@ Requires `Authorization: Bearer <token>`. Queries the integer `task_id` from the
 
 ## 5. CLI Reference / CLI 命令参考
 
-Global options / 全局参数: `--state PATH`, `--version`
+Global options / 全局参数: `--state PATH`, `--version`, `--text` (before command / 放在命令前；默认 JSON)。
+
+`thunderctl --text doctor` checks config and pinned roots without a write probe. `ok` means local setup only. Review all hints, `service_online` and `dispatch_enabled` (null if unverified). No task DB, preference access or automatic launch. Health is unauthenticated and does not prove service identity. `config` and `init` show private paths; do not paste them into tickets.
+
+`doctor` 只读检查配置、原卷和访问权限，不试写，不保证实际写入成功。`ok` 不代表迅雷或派发就绪；分别查看版本、会话、旧控制器、恢复日志和服务提示。无法核实派发时为 null。健康端点不验证服务身份。配置输出含路径，不外传。
 
 | CLI Command | Description / 说明 |
 |---|---|
-| `init --root PATH [--port N]` | Initialize `0700` state dir and `0600` `config.json` / 初始化状态目录与配置 |
+| `init [--root PATH] [--port N]` | Prompt on TTY only; automation must supply `--root` / 交互输入已有绝对目录，非交互必填；不覆盖配置 |
+| `doctor` | Read-only diagnostics / 只读诊断 |
+| `config [--port N]` | Show roots and port; change port only while stopped / 查看根目录和端口；仅停服时允许改端口，不换卷、不改令牌 |
 | `serve [--enable-dispatch]` | Run foreground loopback server (dispatch off by default) / 启动前台回环服务（默认禁派发） |
 | `health` | Query `GET /v1/health` / 查询服务健康状态 |
 | `add FILE --dir ABS --key KEY` | Submit local v1 `.torrent` (`<= 1 MiB`) / 提交本地 v1 种子 |

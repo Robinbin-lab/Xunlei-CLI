@@ -8,16 +8,19 @@ import http.client
 import json
 import os
 import signal
+import sys
 import threading
 import urllib.parse
+from contextvars import ContextVar
 from pathlib import Path
 
-from . import __version__, config, torrent
+from . import __version__, config, storage, torrent
 
 SCHEMA_VERSION = 1
 LOOPBACK_HOST = "127.0.0.1"
 HTTP_TIMEOUT_SECONDS = 30.0
 WORKER_POLL_SECONDS = 0.25
+_text = ContextVar('text', default=False)
 
 
 class CliError(RuntimeError):
@@ -28,12 +31,32 @@ class _JsonArgumentParser(argparse.ArgumentParser):
     """ArgumentParser that reports syntax errors as JSON on stdout."""
 
     def error(self, message: str) -> None:
-        _emit({"ok": False, "schema_version": SCHEMA_VERSION, "error": message})
+        _emit({"ok": False, "schema_version": SCHEMA_VERSION, "error": "invalid_arguments",
+               "hint": "Check thunderctl --help or thunderctl COMMAND --help."})
         raise SystemExit(2)
 
 
 def _emit(payload: dict) -> None:
-    print(json.dumps(payload), flush=True)
+    if not _text.get():
+        print(json.dumps(payload), flush=True)
+        return
+    label = 'Local setup' if 'roots_ready' in payload else 'Result'
+    print(f"{label}: {'OK' if payload.get('ok') else 'ERROR'}")
+    for key, value in payload.items():
+        if key in ('ok', 'schema_version'):
+            continue
+        if key == 'hints' and isinstance(value, list):
+            for item in value:
+                print('  - ' + json.dumps(str(item), ensure_ascii=False)[1:-1], flush=True)
+            continue
+        rendered = json.dumps(value, ensure_ascii=False)
+        if type(value) is bool:
+            rendered = 'yes' if value else 'no'
+        elif value is None:
+            rendered = 'unknown'
+        elif isinstance(value, str):
+            rendered = rendered[1:-1]
+        print(f'{key.replace("_", " ")}: {rendered}', flush=True)
 
 
 def _request_json(
@@ -43,6 +66,7 @@ def _request_json(
     *,
     token: str | None = None,
     body: dict | None = None,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> tuple[int, dict]:
     headers: dict[str, str] = {"Accept": "application/json"}
     raw_body: bytes | None = None
@@ -52,7 +76,7 @@ def _request_json(
         raw_body = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
 
-    conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=HTTP_TIMEOUT_SECONDS)
+    conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=timeout)
     try:
         conn.request(method, path, body=raw_body, headers=headers)
         resp = conn.getresponse()
@@ -60,7 +84,7 @@ def _request_json(
         if len(raw_resp) > 65536:
             raise CliError("unexpected response size")
     except (OSError, http.client.HTTPException) as exc:
-        raise CliError(f"request to {LOOPBACK_HOST}:{port} failed: {exc}") from exc
+        raise CliError('service_unreachable') from exc
     finally:
         conn.close()
 
@@ -68,7 +92,7 @@ def _request_json(
         parsed = json.loads(raw_resp.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         if resp.status >= 400:
-            raise CliError(f"HTTP {resp.status}: {resp.reason}") from exc
+            raise CliError(f"HTTP {resp.status}") from exc
         raise CliError("server returned invalid JSON") from exc
 
     if not isinstance(parsed, dict) or parsed.get("schema_version") != 1:
@@ -77,14 +101,37 @@ def _request_json(
 
 
 def _handle_api_response(status_code: int, payload: dict) -> int:
-    _emit(payload)
     if not 200 <= status_code < 300 or payload.get("ok") is not True:
+        hints = {400: 'Check input, dedicated directory, capacity and prior receipts.',
+                 401: 'Check the state and service pairing. Never share the token.',
+                 404: 'Check request ID versus numeric task ID.',
+                 503: 'Adapter unavailable. Do not enable dispatch to troubleshoot.'}
+        _emit({**payload, 'hint': hints.get(status_code, 'Check the receipt before retrying.')})
         return 1
+    _emit(payload)
     return 0
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
+    if args.root is None:
+        if not sys.stdin.isatty():
+            raise CliError('init requires --root PATH without a terminal')
+        print('Existing absolute download root (blank cancels): ', file=sys.stderr, end='', flush=True)
+        args.root = sys.stdin.readline().rstrip('\r\n')
+        if not args.root.strip():
+            raise CliError('initialization cancelled')
     config.initialize(args.state, args.root, args.port)
+    return _show_config(args)
+
+
+def _show_config(args: argparse.Namespace) -> int:
+    if args.command == 'config' and args.port is not None:
+        config.load(args.state)
+        fd = _acquire_instance_lock(args.state.expanduser())
+        try:
+            config.set_port(args.state, args.port)
+        finally:
+            _release_instance_lock(fd)
     loaded = config.load(args.state)
     _emit(
         {
@@ -95,6 +142,42 @@ def _cmd_init(args: argparse.Namespace) -> int:
         }
     )
     return 0
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    from .adapter import Thunder
+    import subprocess
+
+    state = args.state.expanduser()
+    cfg = config.load(state)
+    checks = Thunder(state=state).diagnostics()
+    checks['roots_ready'] = True
+    for root in cfg['roots']:
+        try:
+            if (storage.pin_root(root['path'], probe=storage.volume) != root or
+                    not os.access(root['path'], os.W_OK | os.X_OK)):
+                checks['roots_ready'] = False
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            checks['roots_ready'] = False
+    dispatch = None
+    try:
+        status, health = _request_json(cfg['port'], 'GET', '/v1/health', timeout=2)
+        if status == 200 and health.get('ok') is True and type(health.get('dispatch_enabled')) is bool:
+            dispatch = health['dispatch_enabled']
+    except CliError:
+        pass
+    checks['service_online'] = dispatch is not None
+    checks['no_recovery_log'] = not os.path.lexists(state / 'adapter-recovery.json')
+    advice = {'roots_ready': 'Check the original mount, permissions and native helpers.',
+              'supported_version': 'Requires Thunder 5.80.8 (66675).',
+              'session_ready': 'Check the unlocked console, running app and runtime helper.',
+              'no_legacy_agent': 'Do not run competing controllers.',
+              'service_online': 'Check the configured port and foreground service.',
+              'no_recovery_log': 'Stop and review recovery before dispatch.'}
+    ok = checks['roots_ready']
+    _emit(dict(ok=ok, schema_version=1, **checks, dispatch_enabled=dispatch,
+               hints=[advice[k] for k, passed in checks.items() if not passed]))
+    return 0 if ok else 1
 
 
 def _read_torrent(path: Path) -> bytes:
@@ -195,7 +278,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     from . import api, queue
 
     state = Path(args.state).expanduser()
-    cfg = config.load(state)
+    config.load(state)  # validate before creating the lock file
     dispatch = bool(args.enable_dispatch)
 
     if dispatch:
@@ -205,6 +288,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     previous_handlers: dict[int, object] = {}
 
     try:
+        cfg = config.load(state)  # a port change may have won the lock
         if dispatch:
             from .adapter import Thunder
 
@@ -281,15 +365,22 @@ def _build_parser() -> argparse.ArgumentParser:
     state_parent.add_argument("--state", type=Path, default=argparse.SUPPRESS)
 
     parser = _JsonArgumentParser(prog="thunderctl")
+    parser.add_argument('--text', action='store_true', help='human output instead of default JSON')
     parser.add_argument("--state", type=Path, default=config.DEFAULT_STATE, help="state directory path")
     parser.add_argument("--version", action="version", version=f"thunderctl {__version__}")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     p_init = subparsers.add_parser("init", parents=[state_parent], help="initialize state and config")
-    p_init.add_argument("--root", required=True, help="pinned download root path")
+    p_init.add_argument("--root", help="existing absolute root; prompts in a terminal if omitted")
     p_init.add_argument("--port", type=int, default=config.DEFAULT_PORT, help="loopback HTTP port")
     p_init.set_defaults(handler=_cmd_init)
+
+    cfg = subparsers.add_parser('config', parents=[state_parent], help='show roots and port, never credentials')
+    cfg.add_argument('--port', type=int, help='change port while stopped')
+    cfg.set_defaults(handler=_show_config)
+    doctor = subparsers.add_parser('doctor', parents=[state_parent], help='check local setup and report service separately')
+    doctor.set_defaults(handler=_doctor)
 
     p_serve = subparsers.add_parser("serve", parents=[state_parent], help="run foreground HTTP service")
     p_serve.add_argument(
@@ -335,9 +426,26 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    mode = _text.set(args.text)
     try:
         return args.handler(args)
     except Exception as exc:
         error = str(exc) if isinstance(exc, (CliError, config.ConfigError, torrent.MetadataError)) else "operation_failed"
-        _emit({"ok": False, "schema_version": SCHEMA_VERSION, "error": error})
+        hint = 'Check permissions, native helpers and configuration with thunderctl doctor.'
+        if isinstance(exc, config.ConfigError):
+            hint = 'Check --state and private permissions. For new state use init --root PATH.'
+        elif isinstance(exc, storage.StorageError):
+            error = 'invalid_root'
+            hint = 'Choose an existing absolute directory on a writable mounted volume, without symlinks.'
+        elif isinstance(exc, torrent.MetadataError):
+            hint = 'Use a valid BitTorrent v1 file up to 1 MiB.'
+        elif isinstance(exc, FileNotFoundError) and args.command == 'init':
+            hint = 'Check native helpers: run make build from source or reinstall.'
+        elif args.command == 'add':
+            hint = 'Check service and receipt. Never resend automatically or change the key.'
+        elif error == 'service_unreachable':
+            hint = 'Check the configured port and foreground service with thunderctl doctor.'
+        _emit({"ok": False, "schema_version": SCHEMA_VERSION, "error": error, 'hint': hint})
         return 1
+    finally:
+        _text.reset(mode)

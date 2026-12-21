@@ -289,6 +289,19 @@ class Thunder:
                 return
             time.sleep(min(max(0.0, self._poll_interval), remaining))
 
+    def diagnostics(self) -> dict[str, bool]:
+        """Observe app metadata and session only; never open the task DB or preferences."""
+        checks = {}
+        for name, check in (("supported_version", self._check_version),
+                            ("session_ready", self._check_session),
+                            ("no_legacy_agent", self._check_no_legacy_agent)):
+            try:
+                check()
+                checks[name] = True
+            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                checks[name] = False
+        return checks
+
     def preflight(self) -> None:
         """Fail closed before starting an enabled worker. Never modify preferences here."""
         self._check_no_legacy_agent()

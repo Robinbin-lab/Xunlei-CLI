@@ -227,6 +227,28 @@ class InstallTests(unittest.TestCase):
                 installed_cli.read_text(encoding="utf-8"), "# user customized\n"
             )
 
+    def test_upgrade_io_error_restores_previous_install(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = _make_synthetic_repo(base / 'repo')
+            prefix = base / 'prefix'
+            installer.install(repo, prefix)
+            def snapshot():
+                return {p: (p.read_bytes(), p.stat().st_mode) for p in prefix.rglob('*') if p.is_file()}
+            before = snapshot()
+            (repo / 'thunderctl/cli.py').write_text('# replacement')
+            (repo / 'thunderctl/new.py').write_text('# new')
+            write = installer._write_atomic
+            def fail_manifest(path, data, mode):
+                if path.name == installer.MANIFEST_NAME:
+                    raise OSError('simulated failure')
+                write(path, data, mode)
+            with patch.object(installer, '_write_atomic', fail_manifest):
+                with self.assertRaisesRegex(installer.InstallError, 'reverted'):
+                    installer.install(repo, prefix)
+            self.assertEqual(snapshot(), before)
+
     def test_uninstall_removes_verified_and_preserves_other_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

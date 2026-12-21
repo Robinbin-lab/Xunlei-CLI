@@ -67,7 +67,7 @@ def _check_separation(state: Path, roots: list) -> None:
             raise ConfigError("state and download roots must not overlap")
 
 
-def _write_private_json(target: Path, payload: dict) -> None:
+def _write_private_json(target: Path, payload: dict, *, replace=False) -> None:
     encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     tmp_path = target.parent / f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -76,10 +76,20 @@ def _write_private_json(target: Path, payload: dict) -> None:
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
+        if replace:
+            os.replace(tmp_path, target)
+            return
         # A concurrent initializer must never replace the winning token.
         os.link(tmp_path, target)
     finally:
-        tmp_path.unlink()
+        tmp_path.unlink(missing_ok=True)
+
+
+def set_port(state: Path, port: int) -> None:
+    """Caller holds the service lock. Never rotate credentials or re-pin volumes."""
+    data = load(state)
+    data.update(schema_version=SCHEMA_VERSION, port=_validate_port(port))
+    _write_private_json(_normalize_state(state) / CONFIG_FILENAME, data, replace=True)
 
 
 def initialize(state: Path, root: str, port: int = DEFAULT_PORT, *, probe=volume) -> None:

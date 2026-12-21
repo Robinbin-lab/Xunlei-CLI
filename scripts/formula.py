@@ -5,13 +5,17 @@ from pathlib import Path
 import re
 
 
+def source_version():
+    source = Path(__file__).resolve().parents[1] / 'thunderctl/__init__.py'
+    return re.search(r'''__version__\s*=\s*["']([0-9a-z.]+)["']''', source.read_text()).group(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive', type=Path)
     args = parser.parse_args()
     archive = args.archive.resolve(strict=True)
-    source = Path(__file__).resolve().parents[1] / 'thunderctl/__init__.py'
-    version = re.search(r'''__version__\s*=\s*["']([0-9a-z.]+)["']''', source.read_text()).group(1)
+    version = source_version()
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     print(f'''class Thunderctl < Formula
   desc "Unofficial local CLI and HTTP controller for Thunder on macOS"
@@ -26,10 +30,13 @@ def main():
   def install
     python = Formula["python@3.13"].opt_bin/"python3.13"
     system "make", "install", "PREFIX=#{{prefix}}", "PYTHON=#{{python}}"
+    (pkgshare/"skills").install "skills/thunderctl"
   end
 
   test do
     assert_equal "thunderctl {version}", shell_output("#{{bin}}/thunderctl --version").strip
+    assert_match "doctor", shell_output("#{{bin}}/thunderctl --help")
+    assert_path_exists pkgshare/"skills/thunderctl/SKILL.md"
   end
 end''')
 
