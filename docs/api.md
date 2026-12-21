@@ -25,6 +25,12 @@
 
 ## 3. Endpoints (Synthetic Examples) / 接口列表（合成示例）
 
+### `POST /v1/requests/{request_id}/redownload`
+
+Experimental. Requires a live adapter. Send `{"idempotency_key":"unique-operation-key","preview":true}` first. No enqueue on preview (default, 200); **only explicit `preview:false` submits** (202). Only a settled `confirmed` or `failed` request may have one explicit successor in the original empty directory. A new torrent may be supplied as `torrent_base64` for a torrent parent only. Links require link dispatch support. Recheck the current snapshot at admission and before dispatch; never retry an ambiguous delivery. Old reservations can conservatively reduce available capacity.
+
+实验接口：仅限用户明确要求重下。默认预检不入队，显式传 `preview:false` 才提交。只允许同一空目录，已确认或已失败的原请求最多一个后继。BT 可提供新种子，直链不允许替换。预检不保证派发，仍须核实新任务回执。
+
 ### `GET /v1/health`
 
 No authentication required. Reports liveness and whether dispatch is enabled.

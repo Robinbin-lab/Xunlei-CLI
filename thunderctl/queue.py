@@ -195,6 +195,29 @@ class Queue:
         return self._enqueue(link.encode('ascii'), directory, key, kind,
                              info['identity'], info['total_size'])
 
+    def redownload(self, request_id, key, snapshot, replacement=None, allow_links=False, preview=False):
+        """Explicit successor; only this lineage can release a historical claim."""
+        with contextlib.closing(self._connect()) as conn:
+            row = conn.execute('SELECT * FROM requests WHERE request_id=?', (request_id,)).fetchone()
+        if not row:
+            raise KeyError(request_id)
+        if row['state'] not in ('confirmed', 'failed'):
+            raise ValueError('unsettled request')
+        raw = bytes(row['raw_bytes'])
+        if hashlib.sha256(raw).hexdigest() != row['payload_sha256']:
+            raise ValueError('invalid original payload')
+        kind, identity, size = row['kind'], row['btih'], row['total_size']
+        if kind == 'torrent':
+            if replacement is not None:
+                raw = replacement
+            info = torrent.inspect(raw)
+            identity, size = info['btih'], info['total_size']
+        elif replacement is not None or not allow_links:
+            raise ValueError('cannot replace a link')
+        else:
+            self._check_link(row, raw)
+        return self._enqueue(raw, row['directory'], key, kind, identity, size, request_id, snapshot, preview)
+
     def retry_link(self, request_id, key):
         # Failed rows are terminal. Revalidate the original payload; never accept overrides.
         with contextlib.closing(self._connect()) as conn:
@@ -218,7 +241,7 @@ class Queue:
             raise ValueError('invalid stored link')
         return link, budget
 
-    def _enqueue(self, raw, directory, key, kind, btih, needed, retry_of=None):
+    def _enqueue(self, raw, directory, key, kind, btih, needed, retry_of=None, snapshot=None, preview=False):
         if not isinstance(key, str) or not key.strip():
             raise ValueError("idempotency key must be a non-empty string")
         norm_dir = _norm_dir(directory)
@@ -244,13 +267,35 @@ class Queue:
 
             if retry_of and conn.execute('SELECT 1 FROM requests WHERE retry_of=?', (retry_of,)).fetchone():
                 raise ValueError('retry already recorded')
-            for other in conn.execute("SELECT directory, btih FROM requests WHERE state != 'failed'"):
+            ancestors = set()
+            parent = retry_of
+            while parent:
+                old = conn.execute('SELECT * FROM requests WHERE request_id=?', (parent,)).fetchone()
+                if (not old or parent in ancestors or old['directory'] != norm_dir
+                        or old['state'] not in ('failed', 'confirmed')):
+                    raise ValueError('invalid history')
+                ancestors.add(parent)
+                parent = old['retry_of']
+            if ancestors:
+                if conn.execute("SELECT 1 FROM requests WHERE state='unknown'").fetchone():
+                    raise ValueError('unresolved dispatch')
+                if snapshot is not None:
+                    for task in _parse_snapshot(snapshot()):
+                        if (task['btih'].lower() == btih or
+                                (task['directory'] and _paths_overlap(norm_dir, task['directory']))):
+                            raise ValueError('existing task conflict')
+            for other in conn.execute("SELECT request_id, directory, btih FROM requests WHERE state != 'failed'"):
+                if other['request_id'] in ancestors:
+                    continue
                 if other["btih"] == btih:
                     raise ValueError("torrent already claimed")
                 if _paths_overlap(norm_dir, other["directory"]):
                     raise ValueError("directory is already claimed by another request")
             pending = self._reserved(conn, directory)
             validated_dir = self._validate_dir(directory, needed + pending, create=False)
+            if preview:
+                conn.rollback()
+                return dict(request_id=retry_of, preview=True)
 
             request_id = uuid.uuid4().hex
             conn.execute(

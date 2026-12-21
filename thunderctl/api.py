@@ -162,6 +162,20 @@ class _Handler(BaseHTTPRequestHandler):
                     isinstance(v, str) and v.strip() and '\x00' not in v for v in p.values()):
                 raise _APIError(400, 'invalid_payload')
             return 202, self._call(self.server.queue.enqueue_link, p['link'], p['directory'], p['idempotency_key'], budget)
+        if (redo := re.fullmatch(r'/v1/requests/([0-9a-f]{32})/redownload', self.path)):
+            if self.command != 'POST':
+                raise _APIError(405, 'method_not_allowed')
+            p = self._read_json_object()
+            key = p.get('idempotency_key')
+            preview = p.pop('preview', True)
+            if (type(preview) is not bool or set(p) - {'idempotency_key', 'torrent_base64'} or not isinstance(key, str)
+                    or not key.strip() or '\x00' in key or not isinstance(p.get('torrent_base64', ''), str)):
+                raise _APIError(400, 'invalid_payload')
+            if self.server.adapter is None:
+                raise _APIError(503, 'adapter_disabled')
+            raw = _decode_strict_b64(p['torrent_base64']) if 'torrent_base64' in p else None
+            return (200 if preview else 202), self._call(self.server.queue.redownload, redo[1], key,
+                self.server.adapter.snapshot, raw, getattr(self.server.adapter, 'allow_links', False), preview)
         if self.path == "/v1/requests":
             if self.command != "POST":
                 raise _APIError(405, "method_not_allowed")

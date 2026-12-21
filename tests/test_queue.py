@@ -101,6 +101,29 @@ class QueueTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def test_explicit_successor_requires_settled_lineage_and_clear_snapshot(self):
+        q, adapter = self.queue, self.adapter
+        raw, _ = _make_torrent(b'one')
+        path = str(self.root_dir / 'target')
+        rid = q.enqueue(raw, path, 'old')['request_id']
+        with self.assertRaises(ValueError):
+            q.redownload(rid, 'new', adapter.snapshot)
+        q.tick(adapter, dispatch=True)
+        with self.assertRaises(ValueError):
+            q.redownload(rid, 'new', adapter.snapshot)
+        adapter.tasks.clear()
+        replacement = _make_torrent(b'two')[0]
+        result = q.redownload(rid, 'new', adapter.snapshot, replacement)
+        self.assertTrue(q.redownload(rid, 'new', adapter.snapshot, replacement)['reused'])
+        with self.assertRaises(ValueError):
+            q.redownload(rid, 'another', adapter.snapshot)
+        adapter.tasks.append(dict(task_id=999, btih='', directory=path))
+        self.assertEqual(q.tick(adapter, dispatch=True)['state'], 'failed')
+        self.assertEqual(len(adapter.deliver_calls), 1)
+        adapter.tasks.clear()
+        q.redownload(result['request_id'], 'next', adapter.snapshot)
+        self.assertEqual(q.tick(adapter, dispatch=True)['state'], 'confirmed')
+
     def test_enqueue_get_idempotency_and_private_permissions(self) -> None:
         raw, _ = _make_torrent(b"alpha.bin", seed=b"a")
         dest = self.root_dir / "task-a"
