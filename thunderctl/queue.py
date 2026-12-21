@@ -14,7 +14,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 
-from . import storage, torrent
+from . import links, storage, torrent
 from .storage import volume
 
 _MAX_DIR_BYTES = 245
@@ -70,9 +70,12 @@ def _write_private_atomic(path: Path, data: bytes) -> None:
 def _parse_snapshot(snap: Any) -> List[Dict[str, Any]]:
     if not isinstance(snap, (list, tuple)):
         raise ValueError("snapshot must be a sequence")
+    seen = set()
     for entry in snap:
-        if not isinstance(entry, dict) or type(entry.get("task_id")) is not int:
+        if (not isinstance(entry, dict) or type(entry.get("task_id")) is not int
+                or entry['task_id'] in seen):
             raise ValueError("invalid task snapshot")
+        seen.add(entry['task_id'])
     return list(snap)
 
 
@@ -86,7 +89,7 @@ def _correlate(
     if len(matches) != 1:
         return None
     match = matches[0]
-    if (match["task_id"] in used or match["directory"] != target_dir
+    if (match["task_id"] <= 0 or match["task_id"] in used or match["directory"] != target_dir
             or not match.get("eligible", True)):
         return None
     return match["task_id"]
@@ -111,6 +114,8 @@ class Queue:
         with contextlib.closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(_SCHEMA)
+            if 'kind' not in {col['name'] for col in conn.execute('PRAGMA table_info(requests)')}:
+                conn.execute("ALTER TABLE requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'torrent'")
             conn.commit()
         if self.db_path.exists():
             os.chmod(self.db_path, 0o600)
@@ -177,13 +182,20 @@ class Queue:
         """Validate and atomically enqueue a torrent request with idempotency."""
         if not isinstance(raw, bytes) or not raw:
             raise ValueError("raw torrent bytes must be non-empty bytes")
+        info = torrent.inspect(raw)
+        return self._enqueue(raw, directory, key, 'torrent', info['btih'].lower(), info['total_size'])
+
+    def enqueue_link(self, link: str, directory: str, key: str) -> Dict[str, Any]:
+        info = links.inspect(link)
+        return self._enqueue(link.encode('ascii'), directory, key, info['kind'],
+                             info['identity'], info['total_size'])
+
+    def _enqueue(self, raw, directory, key, kind, btih, needed):
         if not isinstance(key, str) or not key.strip():
             raise ValueError("idempotency key must be a non-empty string")
         norm_dir = _norm_dir(directory)
         if len(norm_dir.encode("utf-8")) > _MAX_DIR_BYTES:
             raise ValueError("directory path exceeds 245 UTF-8 bytes")
-        info = torrent.inspect(raw)
-        btih, needed = str(info.get("btih", "")).strip().lower(), int(info["total_size"])
         if not btih or needed < 0:
             raise ValueError("invalid torrent metadata")
         digest = hashlib.sha256(raw).hexdigest()
@@ -212,9 +224,9 @@ class Queue:
             request_id = uuid.uuid4().hex
             conn.execute(
                 "INSERT INTO requests (request_id, idempotency_key, payload_sha256, btih, total_size, "
-                "raw_bytes, directory, state, task_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', NULL)",
-                (request_id, key, digest, btih, needed, sqlite3.Binary(raw), validated_dir),
+                "raw_bytes, directory, kind, state, task_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL)",
+                (request_id, key, digest, btih, needed, sqlite3.Binary(raw), validated_dir, kind),
             )
             conn.commit()
             return _receipt(request_id, "queued", None, reused=False)
@@ -241,6 +253,10 @@ class Queue:
                 ).fetchall()
             }
             task_id = _correlate(btih, directory, before, after, used)
+            if task_id is not None and btih.startswith('ed2k:'):
+                size = conn.execute('SELECT total_size FROM requests WHERE request_id=?', (request_id,)).fetchone()[0]
+                if next(t.get('link_size') for t in after if t['task_id'] == task_id) != size:
+                    task_id = None
             if task_id is None:
                 conn.rollback()
                 return None
@@ -260,13 +276,23 @@ class Queue:
                 if conn.execute("SELECT 1 FROM requests WHERE state = 'unknown' LIMIT 1").fetchone():
                     return None
                 row = conn.execute(
-                    "SELECT request_id, btih, total_size, raw_bytes, directory "
+                    "SELECT request_id, btih, total_size, raw_bytes, directory, kind, payload_sha256 "
                     "FROM requests WHERE state = 'queued' ORDER BY seq ASC LIMIT 1"
                 ).fetchone()
             if row is None:
                 return None
 
             rid, norm_dir = row["request_id"], row["directory"]
+            raw = bytes(row['raw_bytes'])
+            if hashlib.sha256(raw).hexdigest() != row['payload_sha256']:
+                raise RuntimeError('invalid payload digest')
+            direct = row['kind'] != 'torrent'
+            if direct:
+                if not getattr(adapter, 'allow_links', False):
+                    raise RuntimeError('link dispatch disabled')
+                link = raw.decode('ascii')
+                if links.inspect(link) != dict(kind=row['kind'], identity=row['btih'], total_size=row['total_size']):
+                    raise RuntimeError('invalid stored link')
             # Check session before creating directories or committing delivery intent.
             preflight = getattr(adapter, "preflight", None)
             if preflight is not None:
@@ -291,7 +317,8 @@ class Queue:
                 return _receipt(rid, "failed", None)
 
             tpath = self.torrents_dir / f"{rid}.torrent"
-            _write_private_atomic(tpath, bytes(row["raw_bytes"]))
+            if not direct:
+                _write_private_atomic(tpath, raw)
 
             with contextlib.closing(self._connect()) as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -309,7 +336,15 @@ class Queue:
                 conn.commit()
 
             try:
-                adapter.deliver(tpath, norm_dir)
+                if direct:
+                    try:
+                        adapter.deliver_link(link, norm_dir)
+                    except links.NotBound:
+                        with contextlib.closing(self._connect()) as conn:
+                            conn.execute("UPDATE requests SET state='failed' WHERE request_id=? AND state='unknown'", (rid,))
+                        return _receipt(rid, 'failed', None)
+                else:
+                    adapter.deliver(tpath, norm_dir)
                 after_snap = _parse_snapshot(adapter.snapshot())
             except Exception:
                 return _receipt(rid, "unknown", None)

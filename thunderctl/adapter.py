@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import re
 import sqlite3
 import stat
 import subprocess
@@ -12,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import links
 from .completion import completed_size
 from .storage import helper
 
@@ -71,6 +73,8 @@ def _write_recovery_log(path: Path, original: dict[str, Any], expected: dict[str
 
 class Thunder:
     """Side-effect-free adapter for Thunder 5.80.8 (66675)."""
+
+    allow_links = False
 
     def __init__(
         self,
@@ -153,13 +157,33 @@ class Thunder:
                 params = {}
             btih, dest = params.get("info_hash"), params.get("download_path")
             live = recycled not in (1, "1")
+            url = params.get('url')
+            if live and isinstance(url, str) and url.lower().startswith('ed2k:'):
+                match = re.search(r'(?i)ed2k://\|file\|[^|\r\n]+\|([0-9]{1,19})\|([a-f0-9]{32})\|/', url)
+                if not match:
+                    raise RuntimeError('unreadable file identity')
+                tasks.append(dict(task_id=int(task_id), btih='ed2k:' + match[2].lower(),
+                                  directory=dest if isinstance(dest, str) else '', link_size=int(match[1]),
+                                  eligible=match[0] == url and recycled in (0, '0') and task_id > 0))
+                continue
+            if live and isinstance(url, str) and url.lower().startswith('magnet:'):
+                # URL-only rows can block a duplicate, never confirm a BT task.
+                ids = re.findall(r'(?i)[?&]xt=urn:btih:([a-z2-7]{32}|[a-f0-9]{40})(?=&|$)', url)
+                if len(ids) != 1:
+                    raise RuntimeError('ambiguous stored magnet')
+                identity = links.inspect('magnet:?' + 'xt=urn:btih:' + ids[0] + '&xl=1')['identity']
+                if not btih:
+                    tasks.append(dict(task_id=int(task_id), btih=identity, directory=dest or '', eligible=False))
+                    continue
+                if identity != str(btih).lower():
+                    raise RuntimeError('inconsistent stored magnet')
             tasks.append({
                 "task_id": int(task_id),
                 "btih": btih.lower() if live and isinstance(btih, str) else "",
                 "directory": dest if live and isinstance(dest, str) else "",
                 "completed_bytes": (completed_size(state, finish, params.get("select_set"), details)
                                     if recycled in (0, "0") and task_type == 1 else None),
-                "eligible": (live and task_type == 1 and isinstance(dest, str) and Path(dest).is_absolute()
+                "eligible": (recycled in (0, '0') and task_id > 0 and task_type == 1 and isinstance(dest, str) and Path(dest).is_absolute()
                              and isinstance(btih, str) and len(btih) == 40
                              and _has_nonempty_select_set(params.get("select_set"))),
             })
@@ -250,6 +274,18 @@ class Thunder:
             data = json.loads(handle.read(65537))
         if type(data.get("version")) is not int or data["version"] != 1:
             raise RuntimeError("unknown journal version")
+        if 'link_original' in data:
+            self._check_no_legacy_agent()
+            self._check_version()
+            self._check_session()
+            if self._link_pref() != data['link_original']:
+                return 'conflict'
+            if not apply:
+                return 'already_restored'
+            if not os.path.samestat(st, path.lstat()):
+                raise RuntimeError('journal replaced')
+            path.unlink()
+            return 'resolved'
         original, expected = ({k: _normalize_pref_entry(data[name][k]) for k in _PREF_KEYS}
                               for name in ("original", "expected"))
         for key, kind in zip(_PREF_KEYS, (bool, str)):
@@ -310,6 +346,38 @@ class Thunder:
         if self._recovery_path().exists() or self._recovery_path().is_symlink():
             raise RuntimeError("pending preference recovery; review before enabling dispatch")
         self._read_tasks()
+
+    def _link_pref(self):
+        path = json.loads(self._run_helper([str(helper('thunder-link-helper')), 'read']))['path']
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            raise RuntimeError('fixed directory unavailable')
+        return path
+
+    def deliver_link(self, link: str, directory: str) -> None:
+        if not self.allow_links or not Path(directory).is_absolute():
+            raise RuntimeError('link delivery unavailable')
+        links.inspect(link)
+        try:
+            self.preflight()
+            original = self._link_pref()
+        except Exception as exc:
+            raise links.NotBound('link preflight failed') from exc
+        journal = self._recovery_path()
+        with os.fdopen(os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as out:
+            json.dump(dict(version=1, link_original=original, destination=directory), out)
+            out.flush()
+            os.fsync(out.fileno())
+        result = subprocess.run([str(helper('thunder-link-helper'))], text=True, capture_output=True,
+                                input=json.dumps(dict(url=link, directory=directory, original=original)),
+                                check=True, timeout=30)
+        if self._link_pref() != original:
+            raise RuntimeError('fixed directory recovery required')
+        journal.unlink()
+        if re.fullmatch(r'blocked_before_click:[a-z_]+', result.stdout.strip()):
+            raise links.NotBound('link blocked before input')
+        if result.stdout.strip() != 'button_dispatched:official_verification_required':
+            raise RuntimeError('link action not verified')
+        self._wait_for_directory(directory)
 
     def deliver(self, torrent_path: Path, directory: str) -> None:
         """Temporarily set Thunder BT prefs, open torrent, and safely restore prefs."""

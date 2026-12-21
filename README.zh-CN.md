@@ -16,7 +16,7 @@ make install PREFIX="$HOME/.local"
 "$HOME/.local/bin/thunderctl" --help
 ```
 
-安装会编译两个原生助手，不启动服务、不注册 LaunchAgent。已有同名工具时换用独立前缀。随后按[仅入队教程](docs/tutorial.md)用合成样本走完检查、入队和查询，不需要真实资源。
+安装会编译三个原生助手，不启动服务、不注册 LaunchAgent。已有同名工具时换用独立前缀。随后按[仅入队教程](docs/tutorial.md)用合成样本走完检查、入队和查询，不需要真实资源。
 
 ## 如何读回执
 
@@ -32,7 +32,7 @@ make install PREFIX="$HOME/.local"
 
 ## 控制范围
 
-- 仅处理自备合法 BT v1 `.torrent`（最多 1 MiB，整包）。不支持磁力链接、ED2K、v2 或混合种子。资源发现和下载后处理由调用方负责。
+- 支持自备合法 BT v1 `.torrent`（最多 1 MiB，整包）。不支持 v2 或混合种子。[带大小的磁力链接与 ED2K](docs/links.md) 为实验功能，派发需单独开启。资源发现和下载后处理由调用方负责。
 - `serve` 仅在前台监听 `127.0.0.1`（默认 `18767`），默认只收单。自定义状态目录不能派发。默认账户状态下显式开启派发会处理积压请求，临时修改迅雷偏好并尝试恢复。禁止多个控制器共同操作迅雷。
 - CLI 默认输出 JSON，人工诊断可用 `thunderctl --text doctor`。本地配置正常不等于服务在线或允许派发。除健康检查外，API 都需要 Bearer 令牌。
 

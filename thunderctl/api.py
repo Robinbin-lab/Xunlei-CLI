@@ -144,6 +144,16 @@ class _Handler(BaseHTTPRequestHandler):
         self._check_auth()
         if self.path == "/v1/health":
             raise _APIError(405, "method_not_allowed")
+        if self.path == '/v1/links':
+            if self.command != 'POST':
+                raise _APIError(405, 'method_not_allowed')
+            if self.server.dispatch and not getattr(self.server.adapter, 'allow_links', False):
+                raise _APIError(503, 'links_disabled')
+            p = self._read_json_object()
+            if set(p) != {'link', 'directory', 'idempotency_key'} or not all(
+                    isinstance(v, str) and v.strip() and '\x00' not in v for v in p.values()):
+                raise _APIError(400, 'invalid_payload')
+            return 202, self._call(self.server.queue.enqueue_link, p['link'], p['directory'], p['idempotency_key'])
         if self.path == "/v1/requests":
             if self.command != "POST":
                 raise _APIError(405, "method_not_allowed")

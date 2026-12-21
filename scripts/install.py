@@ -15,7 +15,7 @@ from typing import Optional
 MANIFEST_NAME = ".install-manifest.json"
 MANIFEST_APP = "thunderctl"
 MANIFEST_VERSION = 1
-HELPERS = ("thunder-runtime-helper", "thunder-prefs-helper")
+HELPERS = ("thunder-runtime-helper", "thunder-prefs-helper", "thunder-link-helper")
 MANAGED_DIRS = (
     "bin",
     "libexec",

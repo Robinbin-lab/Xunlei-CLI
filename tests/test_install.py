@@ -53,7 +53,7 @@ def _make_synthetic_repo(root: Path) -> Path:
 
     build = root / ".build"
     build.mkdir()
-    for name in ("thunder-runtime-helper", "thunder-prefs-helper"):
+    for name in ("thunder-runtime-helper", "thunder-prefs-helper", "thunder-link-helper"):
         helper = build / name
         helper.write_text(f"#!/bin/sh\necho {name}\n", encoding="utf-8")
         os.chmod(helper, 0o755)
@@ -91,6 +91,7 @@ class InstallTests(unittest.TestCase):
                 sorted(p.name for p in libexec.iterdir()),
                 [
                     ".install-manifest.json",
+                    "thunder-link-helper",
                     "thunder-prefs-helper",
                     "thunder-runtime-helper",
                     "thunderctl",

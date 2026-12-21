@@ -10,7 +10,11 @@ PREFS_BIN := $(BUILD_DIR)/thunder-prefs-helper
 
 all: build
 
-build: $(RUNTIME_BIN) $(PREFS_BIN)
+build: $(RUNTIME_BIN) $(PREFS_BIN) $(BUILD_DIR)/thunder-link-helper
+
+$(BUILD_DIR)/thunder-link-helper: native/link-helper.m
+	@mkdir -p $(BUILD_DIR)
+	$(CLANG) -fobjc-arc -O2 -framework AppKit -framework ApplicationServices -o $@ $<
 
 $(RUNTIME_BIN): native/runtime-helper.m
 	@mkdir -p $(BUILD_DIR)

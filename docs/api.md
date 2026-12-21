@@ -38,6 +38,11 @@ No authentication required. Reports liveness and whether dispatch is enabled.
 }
 ```
 
+### `POST /v1/links`
+
+Experimental / 实验性：[input, consent and safety limits / 输入与派发限制](links.md).
+Send exactly `link`, `directory`, `idempotency_key` as strings. Same 202 receipt, lookup and reconciliation endpoints as torrents. A dispatching server without link permission returns 503.
+
 ### `POST /v1/requests`
 
 Requires `Authorization: Bearer <token>`. Accepts **exact** JSON fields:

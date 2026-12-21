@@ -202,6 +202,14 @@ def _client(args: argparse.Namespace) -> int:
     token = cfg["token"]
     if args.command == "health":
         path, token = "/v1/health", None
+    elif args.command == 'add-link':
+        path = '/v1/links'
+        line = sys.stdin.buffer.read(4099)
+        if line.endswith(b'\n'):
+            line = line[:-1].removesuffix(b'\r')
+        if len(line) > 4096 or not line.isascii():
+            raise CliError('invalid link input')
+        body = dict(link=line.decode('ascii'), directory=args.directory, idempotency_key=args.key)
     elif args.command == "add":
         path = "/v1/requests"
         raw = _read_torrent(Path(args.file))
@@ -280,6 +288,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     state = Path(args.state).expanduser()
     config.load(state)  # validate before creating the lock file
     dispatch = bool(args.enable_dispatch)
+    if args.enable_links and not dispatch:
+        raise CliError('--enable-links requires --enable-dispatch')
 
     if dispatch:
         _require_account_state(state)
@@ -293,6 +303,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             from .adapter import Thunder
 
             adapter = Thunder(state=state)
+            adapter.allow_links = args.enable_links
             adapter.preflight()
         else:
             adapter = None
@@ -388,6 +399,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="enable adapter dispatch (disabled by default)",
     )
+    p_serve.add_argument('--enable-links', action='store_true', help='also permit experimental AX link dispatch')
     p_serve.set_defaults(handler=_cmd_serve)
 
     p_health = subparsers.add_parser("health", parents=[state_parent], help="check service health")
@@ -398,6 +410,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--dir", dest="directory", required=True, help="absolute task directory")
     p_add.add_argument("--key", required=True, help="idempotency key")
     p_add.set_defaults(handler=_client)
+
+    direct = subparsers.add_parser('add-link', parents=[state_parent], help='read one sized link from stdin until EOF')
+    direct.add_argument('--dir', dest='directory', required=True)
+    direct.add_argument('--key', required=True)
+    direct.set_defaults(handler=_client)
 
     p_req = subparsers.add_parser("request", parents=[state_parent], help="query request receipt")
     p_req.add_argument("request_id", metavar="ID", help="request ID")
@@ -441,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
             hint = 'Use a valid BitTorrent v1 file up to 1 MiB.'
         elif isinstance(exc, FileNotFoundError) and args.command == 'init':
             hint = 'Check native helpers: run make build from source or reinstall.'
-        elif args.command == 'add':
+        elif args.command in ('add', 'add-link'):
             hint = 'Check service and receipt. Never resend automatically or change the key.'
         elif error == 'service_unreachable':
             hint = 'Check the configured port and foreground service with thunderctl doctor.'
