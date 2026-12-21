@@ -1,75 +1,43 @@
-# thunderctl (`0.1.0.dev0`)
+# thunderctl
 
-[English README](README.md) | [API 与 Agent 协议](docs/api.md)
+[English](README.md) · [上手教程](docs/tutorial.md) · [HTTP API](docs/api.md) · [Agent 接入](docs/agent-guide.md)
 
-面向 macOS 的非官方迅雷本地控制工具。
+**用命令行、脚本或 AI Agent 控制 macOS 迅雷。** 提交你自己的种子，拿到可追踪的请求 ID，再核对迅雷是否真的建了任务。无需让 Agent 操作窗口。
 
-> [!WARNING]
-> **候选版本说明与支持边界**
-> - **仅支持**在 macOS 上运行且处于**已解锁**状态的 **Thunder 5.80.8 (build 66675)**。
-> - 本候选版本（`0.1.0.dev0`）**尚未经过实机与真实迅雷环境验收**。
-> - 暂无 Homebrew 发布。
+> `0.1.0.dev0` 是非官方开发预览，未通过真实迅雷验收。派发仅面向已运行的迅雷 **5.80.8（66675）** 和已解锁的本机会话。尚无 Homebrew 发布，未授予开源许可。请勿替换日用控制器。
 
-## 运行环境
+## 先试一次，不启动迅雷
 
-- **系统：** macOS
-- **Python：** 3.9+（仅依赖 Python 标准库）
-- **编译工具：** Xcode Command Line Tools（用于将 `native/runtime-helper.m` 与 `native/prefs-helper.m` 编译为 `.build/thunder-runtime-helper` 和 `.build/thunder-prefs-helper`）
-
-## 构建、安装与卸载
+在 macOS 上准备 Python 3.9+（只用标准库）和 Xcode 命令行工具。在源码目录执行：
 
 ```sh
-make build
 make install PREFIX="$HOME/.local"
-# make uninstall PREFIX="$HOME/.local"
+"$HOME/.local/bin/thunderctl" --version
+"$HOME/.local/bin/thunderctl" --help
 ```
 
-安装过程不会注册任何后台服务或 `LaunchAgent`，服务仅在显式执行时于前台运行。
-将安装前缀下的 `bin` 加入 PATH，或使用绝对路径运行。卸载保留状态目录，包括种子内容和回执。请在下载根目录之外使用独立私有状态目录。
+安装会编译两个原生助手，不启动服务、不注册 LaunchAgent。已有同名工具时换用独立前缀。随后按[仅入队教程](docs/tutorial.md)用合成样本走完检查、入队和查询，不需要真实资源。
 
-运行 `python3 -B -m unittest discover -s tests` 进行离线测试，无需安装迅雷。另见[维护说明](docs/maintenance.md)。
+## 如何读回执
 
-仅当前用户默认状态目录允许派发，自定义目录只用于离线操作或收单。参见[隔离验收](docs/acceptance.md)。
+例如，`add` 成功后可能收到以下回执（示意）：
 
-## 安全与操作约束
-
-- **前台本地服务与派发开关：** `serve` 仅监听本机回环地址 `127.0.0.1`（默认端口 `18767`，不走代理或重定向），且**默认禁用派发**。仅在明确需要投递队列任务时显式传入 `--enable-dispatch`。
-- **临时偏好修改与恢复：** 显式投递操作会临时修改已保存的迅雷偏好设置，并在操作完成后恢复原偏好。
-- **禁止并行多开控制器：** 不要同时运行多个控制器实例操作同一状态目录或同一迅雷进程。
-- **仅限自有合法种子：** 只处理您自有且合法的 BitTorrent v1 `.torrent` 文件（大小不超过 `1 MiB`）。
-- **令牌与状态目录保护：** `init` 会创建状态目录（默认 `~/Library/Application Support/thunderctl-public`，权限 `0700`）和 `config.json`（权限 `0600`），保存已固定的根目录、端口与 API 令牌。**严禁在日志、终端记录或外部输出中记录或泄露 API 令牌。**
-- **Agent 协议与异常不重发：** 提交请求使用 `idempotency_key` 保持幂等，回执状态包括 `queued`、`unknown`、`confirmed`、`failed`。遇到异常或 `unknown` 状态时**严禁自动重发**，请通过 `reconcile` 进行只读核对。详见 [docs/api.md](docs/api.md)。
-
-## 快速上手（合成示例）
-
-除帮助和版本外，CLI 命令均向标准输出打印 JSON，发生错误时返回非零退出码。安装后可直接运行 `thunderctl`，也可使用 `python3 -B -m thunderctl`。
-
-```sh
-# 查看版本
-thunderctl --version
-
-# 初始化状态目录并固定存储根目录（可选：--state PATH、--port 18767）
-thunderctl init --root /example/storage
-
-# 检查合成 BitTorrent v1 种子（<= 1 MiB）
-thunderctl inspect ./synthetic-example.torrent
-
-# 启动前台本地服务（默认禁用派发）
-thunderctl serve
-
-# 启动前台本地服务并显式开启派发
-# thunderctl serve --enable-dispatch
-
-# 在另一个终端查看服务健康状态与派发开关
-thunderctl health
-
-# 提交合成种子到已固定根目录下的绝对路径
-thunderctl add ./synthetic-example.torrent \
-  --dir /example/storage/Downloads \
-  --key req-example-001
-
-# 查询回执、对 unknown 回执进行只读核对、查询任务状态
-thunderctl request 0123456789abcdef0123456789abcdef
-thunderctl reconcile 0123456789abcdef0123456789abcdef
-thunderctl status 1001
+```json
+{"ok":true,"schema_version":1,"request_id":"0123456789abcdef0123456789abcdef","state":"queued","task_id":null,"reused":false}
 ```
+
+- `queued`：请求已持久保存，尚未确认建单。用 `request ID` 查本地回执，别把请求 ID 当成迅雷任务 ID。
+- `confirmed`：已关联迅雷任务，不代表下载完成。用 `status TASK_ID` 查官方任务状态，需要启用派发的服务。
+- `unknown`：结果不明，队列暂停派发。保存请求 ID，按[停服维护](docs/maintenance.md)核对一次。超时或异常时也不要自动重投或换键。
+
+## 控制范围
+
+- 仅处理自备合法 BT v1 `.torrent`（最多 1 MiB，整包）。不支持磁力链接、ED2K、v2 或混合种子。资源发现和下载后处理由调用方负责。
+- `serve` 仅在前台监听 `127.0.0.1`（默认 `18767`），默认只收单。自定义状态目录不能派发。默认账户状态下显式开启派发会处理积压请求，临时修改迅雷偏好并尝试恢复。禁止多个控制器共同操作迅雷。
+- CLI 默认输出 JSON，人工诊断可用 `thunderctl --text doctor`。本地配置正常不等于服务在线或允许派发。除健康检查外，API 都需要 Bearer 令牌。
+
+## 卸载与开发
+
+先停止前台服务，再从源码目录运行 `make uninstall PREFIX="$HOME/.local"`，前缀与安装时一致。卸载保留状态目录（默认 `~/Library/Application Support/thunderctl-public`）。它含令牌、种子和回执，放在下载根目录之外，不要上传或附在问题报告中。
+
+完整克隆中运行 `python3 -B -m unittest discover -s tests` 进行离线测试。另见 [Agent Skill](skills/thunderctl/SKILL.md) · [隔离实机验收](docs/acceptance.md) · [发布检查](docs/beta.md)。
