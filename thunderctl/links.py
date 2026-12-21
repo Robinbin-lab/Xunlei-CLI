@@ -72,7 +72,7 @@ def _validate_safe_name(raw: str) -> None:
         raise ValueError("unsafe filename")
 
 
-def _inspect_magnet(link: str) -> dict[str, Union[str, int]]:
+def _inspect_magnet(link: str, reserve_bytes) -> dict[str, Union[str, int]]:
     query = link[len("magnet:?") :]
     if not query:
         raise ValueError("missing magnet parameters")
@@ -82,7 +82,7 @@ def _inspect_magnet(link: str) -> dict[str, Union[str, int]]:
         if not sep or key not in {"xt", "xl", "dn"} or key in params:
             raise ValueError("invalid magnet parameter")
         params[key] = value
-    if "xt" not in params or "xl" not in params:
+    if "xt" not in params or ('xl' in params) == (reserve_bytes is not None):
         raise ValueError("missing required magnet parameter")
 
     xt = params["xt"]
@@ -96,7 +96,7 @@ def _inspect_magnet(link: str) -> dict[str, Union[str, int]]:
     else:
         raise ValueError("invalid btih digest")
 
-    total_size = _parse_positive_size(params["xl"])
+    total_size = _parse_positive_size(params['xl']) if reserve_bytes is None else reserve_bytes
     if "dn" in params:
         _validate_safe_name(params["dn"])
     return {"kind": "magnet", "identity": identity, "total_size": total_size}
@@ -114,14 +114,16 @@ def _inspect_ed2k(link: str) -> dict[str, Union[str, int]]:
     return {"kind": "ed2k", "identity": f"ed2k:{raw_hash.lower()}", "total_size": total_size}
 
 
-def inspect(link: str) -> dict[str, Union[str, int]]:
+def inspect(link: str, reserve_bytes=None) -> dict[str, Union[str, int]]:
     """Validate a strict magnet or ed2k link and return kind, identity, and total_size."""
     if not isinstance(link, str) or not link or len(link) > _MAX_LINK_LENGTH:
         raise ValueError("invalid link")
     if not link.isascii() or "#" in link or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in link):
         raise ValueError("invalid link characters")
+    if reserve_bytes is not None and (type(reserve_bytes) is not int or not 0 < reserve_bytes <= _MAX_TOTAL_SIZE):
+        raise ValueError('invalid byte reservation')
     if link.startswith("magnet:?"):
-        return _inspect_magnet(link)
-    if link.startswith("ed2k://"):
+        return _inspect_magnet(link, reserve_bytes)
+    if link.startswith("ed2k://") and reserve_bytes is None:
         return _inspect_ed2k(link)
     raise ValueError("unsupported link scheme")

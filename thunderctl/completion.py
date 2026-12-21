@@ -10,13 +10,17 @@ def _nonneg(value: Any) -> int | None:
     return value if type(value) is int and 0 <= value < 2**63 else None
 
 
+def reported_complete(state, finish_time):
+    """Persisted client report only, not verification of file contents."""
+    return type(state) is int and state == 3 and (_nonneg(finish_time) or 0) > 0
+
+
 def completed_size(
     state: Any, finish_time: Any, selection: Any, bt_task_info: Any
 ) -> int | None:
     """Return total selected bytes for a verified complete BT task, else None."""
     try:
-        ft = _nonneg(finish_time)
-        if type(state) is not int or state != 3 or ft is None or ft <= 0:
+        if not reported_complete(state, finish_time):
             return None
         if type(selection) is not list or not selection:
             return None

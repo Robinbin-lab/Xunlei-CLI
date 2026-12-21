@@ -63,6 +63,44 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.q.tick(self.a, dispatch=True)['state'], 'confirmed')
         self.assertFalse(list(self.q.torrents_dir.iterdir()))
 
+    def test_ed2k_capacity_requires_exact_completion(self):
+        t = Thunder(self.state)
+        self.q.capacity_snapshot = t.snapshot
+        self.q.enqueue_link(_ed2k(), self.dest, 'first')
+        self.a.deliver_link.side_effect = lambda link, d: self.a.tasks.append(dict(
+            task_id=7, directory=d, btih=links.inspect(link)['identity'], link_size=2048, eligible=True))
+        self.assertEqual(self.q.tick(self.a, dispatch=True)['state'], 'confirmed')
+        with patch('thunderctl.storage.shutil.disk_usage', return_value=Mock(free=67108864 + 1024)):
+            for kind, state, finish, size in [(2, 3, 0, '2048'), (2, 1, 42, '2048'),
+                                              (1, 3, 42, '2048'), (2, 3, 42, '2047'), (2, 3, 42, '2048')]:
+                params = json.dumps(dict(url=_ed2k(size=size), download_path=self.dest))
+                with patch.object(t, '_read_tasks', return_value=[(7, kind, state, params, 0, finish, None)]):
+                    if (kind, state, finish, size) == (2, 3, 42, '2048'):
+                        self.assertEqual(self.q.enqueue_link(_magnet(), self.dest+'2', 'next')['state'], 'queued')
+                    else:
+                        with self.assertRaises(ValueError):
+                            self.q.enqueue_link(_magnet(), self.dest+'2', 'next')
+
+    def test_budget_and_retry_over_http(self):
+        server = api.make_server(self.state, self.q, self.a, 'local', 0, dispatch=True)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, args=(0.02,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        def invoke(*args):
+            out = io.StringIO()
+            data = _magnet().replace('&xl=1024', '').encode()
+            with patch.object(cli.config, 'load', return_value=dict(port=server.server_port, token='local')), \
+                    contextlib.redirect_stdout(out), patch('sys.stdin', io.TextIOWrapper(io.BytesIO(data))):
+                self.assertEqual(cli.main(list(args)), 0, out.getvalue())
+            return json.loads(out.getvalue())
+        rid = invoke('add-link', '--dir', self.dest, '--reserve-bytes', '4096', '--key', 'one')['request_id']
+        self.a.deliver_link.side_effect = links.NotBound
+        self.assertEqual(self.q.tick(self.a, dispatch=True)['state'], 'failed')
+        self.assertFalse(invoke('retry-link', rid, '--key', 'two')['reused'])
+        self.assertTrue(invoke('retry-link', rid, '--key', 'two')['reused'])
+
     def test_verified_before_input_failure_is_terminal(self):
         self.q.enqueue_link(_magnet(), self.dest, 'a')
         self.a.deliver_link.side_effect = links.NotBound
@@ -85,7 +123,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_snapshot_duplicates_and_url_only_do_not_confirm(self):
         t = Thunder(self.state)
-        rows = [(n, 0, 0, json.dumps(dict(url=url, download_path=self.dest)), 0, None, None)
+        rows = [(n, 2, 0, json.dumps(dict(url=url, download_path=self.dest)), 0, None, None)
                 for n, url in enumerate([_ed2k(), _ed2k()*2, _magnet()], 1)]
         with patch.object(t, '_read_tasks', return_value=rows):
             items = t.snapshot()

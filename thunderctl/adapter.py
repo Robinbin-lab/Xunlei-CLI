@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import links
-from .completion import completed_size
+from .completion import completed_size, reported_complete
 from .storage import helper
 
 _THUNDER_APP = Path("/Applications/Thunder.app")
@@ -164,7 +164,8 @@ class Thunder:
                     raise RuntimeError('unreadable file identity')
                 tasks.append(dict(task_id=int(task_id), btih='ed2k:' + match[2].lower(),
                                   directory=dest if isinstance(dest, str) else '', link_size=int(match[1]),
-                                  eligible=match[0] == url and recycled in (0, '0') and task_id > 0))
+                                  completed_bytes=int(match[1]) if reported_complete(state, finish) else None,
+                                  eligible=match[0] == url and recycled in (0, '0') and task_id > 0 and task_type == 2))
                 continue
             if live and isinstance(url, str) and url.lower().startswith('magnet:'):
                 # URL-only rows can block a duplicate, never confirm a BT task.
@@ -353,10 +354,10 @@ class Thunder:
             raise RuntimeError('fixed directory unavailable')
         return path
 
-    def deliver_link(self, link: str, directory: str) -> None:
+    def deliver_link(self, link: str, directory: str, *, reserve_bytes=None) -> None:
         if not self.allow_links or not Path(directory).is_absolute():
             raise RuntimeError('link delivery unavailable')
-        links.inspect(link)
+        links.inspect(link, reserve_bytes)
         try:
             self.preflight()
             original = self._link_pref()

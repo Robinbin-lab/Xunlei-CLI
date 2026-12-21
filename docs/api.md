@@ -41,7 +41,13 @@ No authentication required. Reports liveness and whether dispatch is enabled.
 ### `POST /v1/links`
 
 Experimental / 实验性：[input, consent and safety limits / 输入与派发限制](links.md).
-Send exactly `link`, `directory`, `idempotency_key` as strings. Same 202 receipt, lookup and reconciliation endpoints as torrents. A dispatching server without link permission returns 503.
+Send `link`, `directory`, `idempotency_key` as strings. Include a positive integer `reserve_bytes` only and always for a magnet without `xl`. 无大小磁力必须额外声明预留字节数，其他输入禁止该字段。 Same 202 receipt, lookup and reconciliation endpoints as torrents. A dispatching server without link permission returns 503.
+
+### `POST /v1/links/{request_id}/retry`
+
+Only for an unsent `failed` link. Body: `idempotency_key` (new string) only. Same 202 semantics. One successor per original; replay the same key only to retrieve that successor. No change of destination, budget or link. No retries for unknown outcomes.
+
+仅明确未投递的失败直链可用。只传新键，原请求最多一个后继，同键复用；不改目录、预算或链接。结果不明禁止重试。
 
 ### `POST /v1/requests`
 

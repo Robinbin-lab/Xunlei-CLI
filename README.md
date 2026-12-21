@@ -32,7 +32,7 @@ An example response from `add`:
 
 ## Scope and safeguards
 
-- Bring your own lawful BitTorrent v1 `.torrent` (up to 1 MiB, entire torrent). No v2 or hybrid torrents. [Sized magnets and ED2K](docs/links.md) are experimental and require separate dispatch opt-in. Discovery and post-processing belong in separate clients.
+- Bring your own lawful BitTorrent v1 `.torrent` (up to 1 MiB, entire torrent). No v2 or hybrid torrents. [Budgeted magnets and ED2K](docs/links.md) are experimental and require separate dispatch opt-in. Discovery and post-processing belong in separate clients.
 - `serve` runs in the foreground on `127.0.0.1` (default port `18767`). It accepts requests without dispatch by default. Custom states cannot dispatch. Explicitly enabling dispatch on the account default state processes the backlog, temporarily changes Thunder preferences and attempts to restore them. Never share a Thunder instance between controllers.
 - CLI output defaults to JSON. Use `thunderctl --text doctor` for human diagnostics. Local setup success does not imply the server is online or dispatch is enabled. Every API endpoint except health requires a bearer token.
 

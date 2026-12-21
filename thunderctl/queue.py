@@ -116,6 +116,9 @@ class Queue:
             conn.execute(_SCHEMA)
             if 'kind' not in {col['name'] for col in conn.execute('PRAGMA table_info(requests)')}:
                 conn.execute("ALTER TABLE requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'torrent'")
+            if 'retry_of' not in {col['name'] for col in conn.execute('PRAGMA table_info(requests)')}:
+                conn.execute('ALTER TABLE requests ADD COLUMN retry_of TEXT')
+                conn.execute('CREATE UNIQUE INDEX one_successor ON requests(retry_of)')
             conn.commit()
         if self.db_path.exists():
             os.chmod(self.db_path, 0o600)
@@ -157,7 +160,7 @@ class Queue:
         admission = tasks is None
         by_id = None
         reserved = 0
-        sql = "SELECT state, task_id, btih, directory, total_size FROM requests WHERE state != 'failed'"
+        sql = "SELECT state, task_id, btih, directory, total_size, kind FROM requests WHERE state != 'failed'"
         for row in conn.execute(sql):
             if not admission and row["state"] == "queued":
                 continue
@@ -173,7 +176,8 @@ class Queue:
                 size = task.get("completed_bytes")
                 if (task.get("eligible") is True and task.get("btih") == row["btih"]
                         and task.get("directory") == row["directory"]
-                        and type(size) is int and size == row["total_size"]):
+                        and type(size) is int and (size == row['total_size'] or
+                                                  (row['kind'] == 'magnet_budget' and size > 0))):
                     continue
             reserved += row["total_size"]
         return reserved
@@ -185,12 +189,36 @@ class Queue:
         info = torrent.inspect(raw)
         return self._enqueue(raw, directory, key, 'torrent', info['btih'].lower(), info['total_size'])
 
-    def enqueue_link(self, link: str, directory: str, key: str) -> Dict[str, Any]:
-        info = links.inspect(link)
-        return self._enqueue(link.encode('ascii'), directory, key, info['kind'],
+    def enqueue_link(self, link: str, directory: str, key: str, reserve_bytes=None) -> Dict[str, Any]:
+        info = links.inspect(link, reserve_bytes)
+        kind = info['kind'] if reserve_bytes is None else 'magnet_budget'
+        return self._enqueue(link.encode('ascii'), directory, key, kind,
                              info['identity'], info['total_size'])
 
-    def _enqueue(self, raw, directory, key, kind, btih, needed):
+    def retry_link(self, request_id, key):
+        # Failed rows are terminal. Revalidate the original payload; never accept overrides.
+        with contextlib.closing(self._connect()) as conn:
+            row = conn.execute('SELECT * FROM requests WHERE request_id=?', (request_id,)).fetchone()
+        if row is None:
+            raise KeyError(request_id)
+        if row['state'] != 'failed' or row['kind'] not in ('magnet', 'magnet_budget', 'ed2k'):
+            raise ValueError('only proven unsent links can be retried')
+        raw = bytes(row['raw_bytes'])
+        if hashlib.sha256(raw).hexdigest() != row['payload_sha256']:
+            raise ValueError('invalid original payload')
+        self._check_link(row, raw)
+        return self._enqueue(raw, row['directory'], key, row['kind'], row['btih'], row['total_size'], request_id)
+
+    @staticmethod
+    def _check_link(row, raw):
+        link = raw.decode('ascii')
+        budget = row['total_size'] if row['kind'] == 'magnet_budget' else None
+        kind = 'magnet' if budget is not None else row['kind']
+        if links.inspect(link, budget) != dict(kind=kind, identity=row['btih'], total_size=row['total_size']):
+            raise ValueError('invalid stored link')
+        return link, budget
+
+    def _enqueue(self, raw, directory, key, kind, btih, needed, retry_of=None):
         if not isinstance(key, str) or not key.strip():
             raise ValueError("idempotency key must be a non-empty string")
         norm_dir = _norm_dir(directory)
@@ -203,16 +231,19 @@ class Queue:
         with contextlib.closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT request_id, payload_sha256, directory, state, task_id "
+                "SELECT request_id, payload_sha256, directory, state, task_id, total_size, retry_of "
                 "FROM requests WHERE idempotency_key = ?",
                 (key,),
             ).fetchone()
             if row is not None:
                 conn.rollback()
-                if row["payload_sha256"] == digest and row["directory"] == norm_dir:
+                if (row['payload_sha256'] == digest and row['directory'] == norm_dir
+                        and row['total_size'] == needed and row['retry_of'] == retry_of):
                     return _receipt(row["request_id"], row["state"], row["task_id"], reused=True)
                 raise ValueError("idempotency key conflict")
 
+            if retry_of and conn.execute('SELECT 1 FROM requests WHERE retry_of=?', (retry_of,)).fetchone():
+                raise ValueError('retry already recorded')
             for other in conn.execute("SELECT directory, btih FROM requests WHERE state != 'failed'"):
                 if other["btih"] == btih:
                     raise ValueError("torrent already claimed")
@@ -224,9 +255,9 @@ class Queue:
             request_id = uuid.uuid4().hex
             conn.execute(
                 "INSERT INTO requests (request_id, idempotency_key, payload_sha256, btih, total_size, "
-                "raw_bytes, directory, kind, state, task_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL)",
-                (request_id, key, digest, btih, needed, sqlite3.Binary(raw), validated_dir, kind),
+                "raw_bytes, directory, kind, retry_of, state, task_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL)",
+                (request_id, key, digest, btih, needed, sqlite3.Binary(raw), validated_dir, kind, retry_of),
             )
             conn.commit()
             return _receipt(request_id, "queued", None, reused=False)
@@ -290,9 +321,7 @@ class Queue:
             if direct:
                 if not getattr(adapter, 'allow_links', False):
                     raise RuntimeError('link dispatch disabled')
-                link = raw.decode('ascii')
-                if links.inspect(link) != dict(kind=row['kind'], identity=row['btih'], total_size=row['total_size']):
-                    raise RuntimeError('invalid stored link')
+                link, budget = self._check_link(row, raw)
             # Check session before creating directories or committing delivery intent.
             preflight = getattr(adapter, "preflight", None)
             if preflight is not None:
@@ -338,7 +367,10 @@ class Queue:
             try:
                 if direct:
                     try:
-                        adapter.deliver_link(link, norm_dir)
+                        if budget is None:
+                            adapter.deliver_link(link, norm_dir)
+                        else:
+                            adapter.deliver_link(link, norm_dir, reserve_bytes=budget)
                     except links.NotBound:
                         with contextlib.closing(self._connect()) as conn:
                             conn.execute("UPDATE requests SET state='failed' WHERE request_id=? AND state='unknown'", (rid,))

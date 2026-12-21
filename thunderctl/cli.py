@@ -210,6 +210,11 @@ def _client(args: argparse.Namespace) -> int:
         if len(line) > 4096 or not line.isascii():
             raise CliError('invalid link input')
         body = dict(link=line.decode('ascii'), directory=args.directory, idempotency_key=args.key)
+        if args.reserve_bytes is not None:
+            body['reserve_bytes'] = args.reserve_bytes
+    elif args.command == 'retry-link':
+        path = '/v1/links/' + urllib.parse.quote(args.request_id, safe='') + '/retry'
+        body = dict(idempotency_key=args.key)
     elif args.command == "add":
         path = "/v1/requests"
         raw = _read_torrent(Path(args.file))
@@ -411,10 +416,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--key", required=True, help="idempotency key")
     p_add.set_defaults(handler=_client)
 
-    direct = subparsers.add_parser('add-link', parents=[state_parent], help='read one sized link from stdin until EOF')
+    direct = subparsers.add_parser('add-link', parents=[state_parent], help='read one link from stdin until EOF')
+    direct.add_argument('--reserve-bytes', type=int, help='required only for magnets without xl')
     direct.add_argument('--dir', dest='directory', required=True)
     direct.add_argument('--key', required=True)
     direct.set_defaults(handler=_client)
+
+    retry = subparsers.add_parser('retry-link', parents=[state_parent], help='explicit retry of one failed unsent link')
+    retry.add_argument('request_id', metavar='ID')
+    retry.add_argument('--key', required=True, help='new key for this attempt')
+    retry.set_defaults(handler=_client)
 
     p_req = subparsers.add_parser("request", parents=[state_parent], help="query request receipt")
     p_req.add_argument("request_id", metavar="ID", help="request ID")
@@ -458,7 +469,7 @@ def main(argv: list[str] | None = None) -> int:
             hint = 'Use a valid BitTorrent v1 file up to 1 MiB.'
         elif isinstance(exc, FileNotFoundError) and args.command == 'init':
             hint = 'Check native helpers: run make build from source or reinstall.'
-        elif args.command in ('add', 'add-link'):
+        elif args.command in ('add', 'add-link', 'retry-link'):
             hint = 'Check service and receipt. Never resend automatically or change the key.'
         elif error == 'service_unreachable':
             hint = 'Check the configured port and foreground service with thunderctl doctor.'

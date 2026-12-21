@@ -144,16 +144,24 @@ class _Handler(BaseHTTPRequestHandler):
         self._check_auth()
         if self.path == "/v1/health":
             raise _APIError(405, "method_not_allowed")
-        if self.path == '/v1/links':
+        retry = re.fullmatch(r'/v1/links/([0-9a-f]{32})/retry', self.path)
+        if self.path == '/v1/links' or retry:
             if self.command != 'POST':
                 raise _APIError(405, 'method_not_allowed')
             if self.server.dispatch and not getattr(self.server.adapter, 'allow_links', False):
                 raise _APIError(503, 'links_disabled')
             p = self._read_json_object()
+            if retry:
+                if set(p) != {'idempotency_key'} or not isinstance(p['idempotency_key'], str) or '\x00' in p['idempotency_key']:
+                    raise _APIError(400, 'invalid_payload')
+                return 202, self._call(self.server.queue.retry_link, retry[1], p['idempotency_key'])
+            if 'reserve_bytes' in p and type(p['reserve_bytes']) is not int:
+                raise _APIError(400, 'invalid_payload')
+            budget = p.pop('reserve_bytes', None)
             if set(p) != {'link', 'directory', 'idempotency_key'} or not all(
                     isinstance(v, str) and v.strip() and '\x00' not in v for v in p.values()):
                 raise _APIError(400, 'invalid_payload')
-            return 202, self._call(self.server.queue.enqueue_link, p['link'], p['directory'], p['idempotency_key'])
+            return 202, self._call(self.server.queue.enqueue_link, p['link'], p['directory'], p['idempotency_key'], budget)
         if self.path == "/v1/requests":
             if self.command != "POST":
                 raise _APIError(405, "method_not_allowed")
