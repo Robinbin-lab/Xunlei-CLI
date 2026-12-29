@@ -307,6 +307,15 @@ class Queue:
             conn.commit()
             return _receipt(request_id, "queued", None, reused=False)
 
+    def lookup(self, key: str) -> Dict[str, Any]:
+        """Recover a lost response without reserving or resubmitting anything."""
+        with contextlib.closing(self._connect()) as conn:
+            row = conn.execute('SELECT request_id, state, task_id FROM requests WHERE idempotency_key=?',
+                               (key,)).fetchone()
+        if not row:
+            raise KeyError('not_found')
+        return _receipt(row['request_id'], row['state'], row['task_id'])
+
     def get(self, request_id: str) -> Dict[str, Any]:
         """Return persisted receipt for request_id or raise KeyError."""
         with contextlib.closing(self._connect()) as conn:

@@ -18,6 +18,10 @@
 
 ## 2. Response Envelope / 统一响应格式
 
+`POST /v1/lookup` (authenticated, read-only): send `{"idempotency_key":"tutorial-001"}` as JSON, not in the URL. Returns 200 with the original receipt or 404 if not found. No enqueue, adapter call or reconciliation. A match identifies the recorded key, not a new submission or proof of payload equality. `wait` uses existing `GET /v1/requests/{id}` calls only.
+
+`POST /v1/lookup` 需鉴权，键仅放在 JSON 正文中。200 返回原键对应回执，404 未查到。只查本地队列，不入队、不调用迅雷、不同步对账。命中不能证明新建或载荷相同，未命中不能证明未投递。`wait` 只查询已有请求接口。
+
 - **Success / 成功：** Top-level JSON object contains `"ok": true` and `"schema_version": 1` alongside receipt, health, or status fields.
 - **Error / 错误：** `{"ok": false, "schema_version": 1, "error": "<message>"}` (filesystem paths are omitted from error responses).
 

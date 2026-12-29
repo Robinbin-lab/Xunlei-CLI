@@ -144,6 +144,15 @@ class _Handler(BaseHTTPRequestHandler):
         self._check_auth()
         if self.path == "/v1/health":
             raise _APIError(405, "method_not_allowed")
+        if self.path == '/v1/lookup':
+            if self.command != 'POST':
+                raise _APIError(405, 'method_not_allowed')
+            p = self._read_json_object()
+            key = p.get('idempotency_key')
+            if (set(p) != {'idempotency_key'} or not isinstance(key, str)
+                    or not key.strip() or '\x00' in key):
+                raise _APIError(400, 'invalid_payload')
+            return 200, self._call(self.server.queue.lookup, key)
         retry = re.fullmatch(r'/v1/links/([0-9a-f]{32})/retry', self.path)
         if self.path == '/v1/links' or retry:
             if self.command != 'POST':

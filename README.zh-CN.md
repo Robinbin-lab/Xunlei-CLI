@@ -8,7 +8,17 @@
 
 ## 先试一次，不启动迅雷
 
-在 macOS 上准备 Python 3.9+（只用标准库）和 Xcode 命令行工具。在源码目录执行：
+只需 Python 3.9+，在源码目录执行，无需安装：
+
+```sh
+python3 -B -m thunderctl --text demo
+```
+
+看到 `simulation: yes`、`queued` → `confirmed` 和 `simulated tasks: 1`，说明同键提交两次只建了一个模拟任务。演示使用临时队列，不读用户配置、不联网、不启服务或原生助手，不能证明迅雷实机兼容。
+
+## 在 macOS 上安装
+
+完整安装还需要 Xcode 命令行工具。在源码目录执行：
 
 ```sh
 make install PREFIX="$HOME/.local"
@@ -19,6 +29,8 @@ make install PREFIX="$HOME/.local"
 安装会编译三个原生助手，不启动服务、不注册 LaunchAgent。已有同名工具时换用独立前缀。随后按[仅入队教程](docs/tutorial.md)用合成样本走完检查、入队和查询，不需要真实资源。
 
 ## 如何读回执
+
+用 `thunderctl wait ID --timeout 30` 等待建单，不等下载完成。提交后没收到请求 ID 时，用 `thunderctl lookup --key ORIGINAL_KEY` 按原键查一次。查不到也不能据此重投。脚本请看[退出码说明](docs/agent-guide.md)。
 
 例如，`add` 成功后可能收到以下回执（示意）：
 

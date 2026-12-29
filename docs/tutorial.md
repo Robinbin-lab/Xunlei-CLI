@@ -62,6 +62,7 @@ Expect `queued`, `task_id: null` and `reused: false`. Substitute the returned `r
 
 ```sh
 "$ctl" --state "$demo/state" request '<REQUEST_ID>'
+"$ctl" --state "$demo/state" lookup --key tutorial-001
 ```
 
 The receipt should still say `queued`. Identical key, bytes and directory reuse one request; changing the payload under that key is a conflict. Never resend automatically after an error or timeout. `status` and `reconcile` are unavailable in this mode.

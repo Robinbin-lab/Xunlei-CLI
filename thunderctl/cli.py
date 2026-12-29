@@ -7,9 +7,11 @@ import fcntl
 import http.client
 import json
 import os
+import re
 import signal
 import sys
 import threading
+import time
 import urllib.parse
 from contextvars import ContextVar
 from pathlib import Path
@@ -194,6 +196,70 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     info = torrent.inspect(_read_torrent(Path(args.file)))
     _emit({"ok": True, "schema_version": SCHEMA_VERSION, **info})
     return 0
+
+
+def _demo(args: argparse.Namespace) -> int:
+    from . import demo
+    _emit(demo.run())
+    return 0
+
+
+def _seconds(value: str) -> int:
+    seconds = int(value)
+    if not 1 <= seconds <= 300:
+        raise argparse.ArgumentTypeError('expected 1–300 seconds')
+    return seconds
+
+
+def _validated_receipt(data: dict, expected: str | None) -> dict:
+    rid, state, task = data.get('request_id'), data.get('state'), data.get('task_id')
+    valid_task = (type(task) is int and task > 0) if state == 'confirmed' else task is None
+    if (data.get('ok') is not True or type(data.get('schema_version')) is not int
+            or not isinstance(rid, str) or not re.fullmatch('[0-9a-f]{32}', rid)
+            or (expected is not None and rid != expected)
+            or state not in ('queued', 'confirmed', 'failed', 'unknown')
+            or 'task_id' not in data or not valid_task):
+        raise CliError('invalid_receipt')
+    return dict(request_id=rid, state=state, task_id=task)
+
+
+def _track(args: argparse.Namespace) -> int:
+    """Only observe the local queue. Never dispatch, reconcile or follow unknown."""
+    rid = getattr(args, 'request_id', None)
+    if rid is not None and not re.fullmatch('[0-9a-f]{32}', rid):
+        raise CliError('invalid_request_id')
+    cfg = config.load(args.state)
+    deadline = time.monotonic() + getattr(args, 'timeout', HTTP_TIMEOUT_SECONDS)
+    out = dict(schema_version=1, ok=False, request_id=rid, task_id=None, state=None)
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            if rid is None:
+                method, path, body = 'POST', '/v1/lookup', {'idempotency_key': args.key}
+            else:
+                method, path, body = 'GET', '/v1/requests/' + rid, None
+            status, data = _request_json(cfg['port'], method, path, token=cfg['token'], body=body,
+                                         timeout=min(left, HTTP_TIMEOUT_SECONDS))
+            if status != 200:
+                raise CliError({404: 'not_found', 401: 'unauthorized'}.get(status, 'lookup_failed'))
+            out.update(_validated_receipt(data, rid))
+            state = out['state']
+            if rid is None or state == 'confirmed':
+                _emit(dict(out, ok=True))
+                return 0
+            if state != 'queued':
+                _emit(dict(out, error=state, hint='Stop. Never resend automatically.'))
+                return 4
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
+    except (CliError, KeyboardInterrupt) as exc:
+        interrupted = isinstance(exc, KeyboardInterrupt)
+        _emit(dict(out, error='interrupted' if interrupted else str(exc),
+                   hint='Check the original receipt. No match does not prove non-delivery. Do not resend.'))
+        return 130 if interrupted else 1
+    _emit(dict(out, error='wait_timeout', hint='Still unconfirmed. Keep the request ID; do not resend.'))
+    return 3
 
 
 def _client(args: argparse.Namespace) -> int:
@@ -426,6 +492,16 @@ def _build_parser() -> argparse.ArgumentParser:
     retry.add_argument('request_id', metavar='ID')
     retry.add_argument('--key', required=True, help='new key for this attempt')
     retry.set_defaults(handler=_client)
+
+    demo = subparsers.add_parser('demo', help='simulate one task offline; no setup or Thunder needed')
+    demo.set_defaults(handler=_demo)
+    lookup = subparsers.add_parser('lookup', parents=[state_parent], help='recover a receipt without submitting')
+    lookup.add_argument('--key', required=True, help='original idempotency key')
+    lookup.set_defaults(handler=_track)
+    wait = subparsers.add_parser('wait', parents=[state_parent], help='wait for a task ID, not download completion')
+    wait.add_argument('request_id', metavar='ID')
+    wait.add_argument('--timeout', type=_seconds, default=30, help='poll budget in seconds (1–300, default 30)')
+    wait.set_defaults(handler=_track)
 
     p_req = subparsers.add_parser("request", parents=[state_parent], help="query request receipt")
     p_req.add_argument("request_id", metavar="ID", help="request ID")

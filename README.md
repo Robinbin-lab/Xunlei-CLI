@@ -8,7 +8,17 @@
 
 ## Try it without starting Thunder
 
-On macOS with Python 3.9+ (standard library only) and Xcode Command Line Tools, run from the source directory:
+From the source directory with Python 3.9+, try the queue without installing anything:
+
+```sh
+python3 -B -m thunderctl --text demo
+```
+
+Expect `simulation: yes`, `queued` → `confirmed` and one simulated task despite two submissions with the same key. The queue is temporary. No service, network, user configuration or native helpers are used. This does not test Thunder compatibility.
+
+## Install on macOS
+
+For the full CLI, install Xcode Command Line Tools first, then run:
 
 ```sh
 make install PREFIX="$HOME/.local"
@@ -19,6 +29,8 @@ make install PREFIX="$HOME/.local"
 Installation builds three native helpers. It starts no service and registers no LaunchAgent. Choose a separate prefix if another tool uses the same name. Follow the [queue-only tutorial](docs/tutorial.md) to inspect a synthetic sample, submit it and look up the receipt without real content.
 
 ## Read a receipt
+
+`thunderctl wait ID --timeout 30` watches a queued request until task confirmation, not download completion. If the submission response was lost, use `thunderctl lookup --key ORIGINAL_KEY` once. A missing receipt does not make it safe to resubmit. See [exit codes](docs/agent-guide.md).
 
 An example response from `add`:
 

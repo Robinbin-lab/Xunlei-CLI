@@ -24,7 +24,7 @@ Disabled dispatch still persists requests. Stop unless explicitly authorized to 
 2. **Service & dispatch check:** Run `thunderctl health` to confirm loopback server liveness and check `dispatch_enabled`.
 3. **Torrent validation:** Run `thunderctl inspect ./synthetic-example.torrent` to verify BitTorrent v1 format, `<= 1 MiB` size, `btih`, and `total_size`.
 4. **Authorized enqueue only:** With explicit user approval for file, target directory, and idempotency key, run `thunderctl add` (or `POST /v1/requests`).
-5. **Track & reconcile safely:** Use `thunderctl request <ID>` to inspect receipt state (`queued`, `unknown`, `confirmed`, `failed`). Note that `confirmed` means correlated with a `task_id`, not download completion. Use `thunderctl status <TASK_ID>` to check adapter task state. On `unknown`, reconcile once only if available. This updates the local receipt; never loop or resend. Without a request ID stop and report uncertainty.
+5. **Track safely:** Use `thunderctl request <ID>` for one check or `thunderctl wait <ID> --timeout 30` for bounded observation of queued work. Only wait exit 0 means confirmed with a task ID, not download completion. Stop on timeout or failure. On `unknown`, reconcile at most once if available; never loop or resend. If the response was lost, `thunderctl lookup --key ORIGINAL_KEY` can recover the original receipt once. A hit is not a new task. Stop if missing or conflicting. Never count `demo` simulations as real tasks.
 6. **Stopped-server maintenance:** Only with `serve` stopped and in the default account state, run `thunderctl reconcile <ID> --standalone` or preview `thunderctl recover` (`--apply` only after private journal review and explicit confirmation).
 
 ## Safe CLI Examples (Synthetic)

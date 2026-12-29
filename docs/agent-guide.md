@@ -8,6 +8,12 @@ Default `serve` persists requests even with dispatch off. Enabling it later proc
 
 ---
 
+## Receipt recovery and exit codes / 回执找回与退出码
+
+- `thunderctl demo` runs offline. `simulation: true` is never a real receipt. 离线模拟不能作为真实建单证据。
+- `thunderctl lookup --key ORIGINAL_KEY`: exit 0 means **found**, not confirmed. Only use the unique key recorded before submission in the same state. A missing result or key conflict is inconclusive; stop. 同一状态目录按原唯一键查询，0 仅代表查到；查无记录或键冲突时停止，不能认定未投递。
+- `thunderctl wait ID [--timeout 30]`: polls local receipts only while queued (1–300 second budget). **0** confirmed with task ID, **3** budget exhausted, **4** unknown or failed. **1** query/config error, **2** usage error. Never retry a submission on nonzero exit. 仅在排队时查询本地回执，默认预算 30 秒。0 已关联官方 ID，3 等待超时，4 结果不明或失败，1 查询或配置错误，2 参数错误。非零退出不代表可以重发。旧请求的确认不代表本次新建。
+
 ## 1. Safety Boundaries / 安全边界
 
 All agents integrating `thunderctl` MUST obey four non-negotiable rules:
