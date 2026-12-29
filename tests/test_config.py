@@ -192,7 +192,8 @@ class CliSubprocessLoopbackTests(unittest.TestCase):
     def test_cli_inspect_and_version_and_uninitialized_state(self) -> None:
         ver = self._run_cli("--version")
         self.assertEqual(ver.returncode, 0)
-        self.assertIn("0.1.0.dev0", ver.stdout)
+        from thunderctl import __version__
+        self.assertEqual(f'thunderctl {__version__}', ver.stdout.strip())
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()

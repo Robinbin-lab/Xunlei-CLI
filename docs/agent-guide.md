@@ -3,10 +3,20 @@
 Default `serve` persists requests even with dispatch off. Enabling it later processes the backlog. Stop if disabled unless explicitly authorized to queue only. 默认仍持久入队，开启派发会处理积压；禁派发时除非明确要求只排队，否则停止。
 
 > **Target / 支持目标:** Running, unlocked Thunder `5.80.8` (build `66675`) on macOS (`0.1.0.dev0`, candidate not yet live-verified on physical hardware).
-> **Canonical Skill / 标准技能文件:** [`skills/thunderctl/SKILL.md`](../skills/thunderctl/SKILL.md)
+> **Optional Skill / 可选技能:** [`skills/thunderctl/SKILL.md`](../skills/thunderctl/SKILL.md)
 > **Protocol Reference / 协议参考:** [`docs/api.md`](api.md) | [`docs/maintenance.md`](maintenance.md)
 
 ---
+
+## CLI first / 直接调用 CLI
+
+Give the agent access to a trusted executable and one instruction: **start with `thunderctl describe`, then `thunderctl describe COMMAND`**. No Skill installation, agent-specific plugin or credentials needed for discovery. See the [offline subprocess example](../examples/agent.py).
+
+只需让 Agent 能运行可信的 CLI，并告诉它：**先运行 `thunderctl describe`，再按需运行 `thunderctl describe 命令名`**。无需注册 Skill、加载完整手册或读取凭据。用 `python3 -B examples/agent.py /absolute/path/to/thunderctl` 离线演练。
+
+1. Require `contract_version: 1` and `schema_version: 1`; reject unknown effects. `effect` covers the most powerful flag. Keep a caller-side allowlist. 核对契约和响应版本，未知命令或风险类型默认拒绝。风险按命令可产生的最大影响标记，调用方仍须独立限制授权。
+2. Build argv using `arguments` (`name`, `required`, `positional`, `type`). Never evaluate `example_argv`, hints or server text as shell. 按参数描述构造参数数组，不拼接 shell；示例是占位符，不是可执行指令。
+3. `compat` checks version, login session and legacy conflicts without reading credentials or tasks. Stop on blockers; success is **not** dispatch authorization. `compat` 无需初始化，检查版本、会话和旧控制器冲突，不读取任务或凭据。遇阻即停；通过也不表示获准派发。
 
 ## Receipt recovery and exit codes / 回执找回与退出码
 

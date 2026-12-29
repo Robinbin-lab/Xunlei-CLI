@@ -388,7 +388,8 @@ class ThunderAdapterTests(unittest.TestCase):
         _create_db(self.db_path, [(1, 1, 3, json.dumps(params))])
         adapter = self._make_adapter()
         self.assertIsNone(adapter.snapshot()[0]['completed_bytes'])
-        with sqlite3.connect(self.db_path) as conn:
+        from contextlib import closing
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute('UPDATE etm_task SET finish_time=1, bt_task_info=?', (json.dumps(details),))
         self.assertEqual(adapter.snapshot()[0]['completed_bytes'], 5)
 

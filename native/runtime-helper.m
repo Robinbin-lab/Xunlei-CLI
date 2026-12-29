@@ -16,7 +16,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
         out[@"device"] = @((unsigned long long)s.st_dev);
     } else if (argc == 2 && strcmp(argv[1], "session") == 0) {
         NSDictionary *s = CFBridgingRelease(CGSessionCopyCurrentDictionary());
-        out[@"available"] = @(s != nil);
+        out[@"available"] = s ? @YES : @NO;
         out[@"on_console"] = s[(__bridge NSString *)kCGSessionOnConsoleKey] ?: @NO;
         out[@"login_done"] = s[(__bridge NSString *)kCGSessionLoginDoneKey] ?: @NO;
         out[@"locked"] = s[@"CGSSessionScreenIsLocked"] ?: @NO;

@@ -140,6 +140,40 @@ def _update_config_port(state_dir: Path, port: int) -> None:
 class LoopbackIntegrationTest(unittest.TestCase):
     """Black-box loopback integration tests for thunderctl CLI, HTTP API, and Queue."""
 
+    def test_agent_without_skill(self):
+        from thunderctl.demo import _synthetic_v1_torrent
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            root, state, sample = base/'disk', base/'state', base/'a sample.torrent'
+            root.mkdir()
+            sample.write_bytes(_synthetic_v1_torrent())
+            probe = lambda _: dict(uuid='mock', mount_path=str(root), read_only=False)
+            initialize(state, str(root), 18767, probe=probe)
+            cfg, adapter = load(state), _FakeAdapter()
+            srv, thread, queue, _ = self._start_server(state, cfg['roots'], probe, adapter, cfg['token'])
+            try:
+                def call(*args):
+                    return self._run_cli(state, *args)[1]
+
+                self.assertTrue(call('health')['dispatch_enabled'])
+                self.assertEqual(call('describe')['commands']['add']['effect'], 'enqueue')
+                values = {'file': str(sample), '--key': 'one-byte', '--dir': str(root/'task')}
+                argv = ['add']
+                for arg in call('describe', 'add')['arguments']:
+                    if arg['required']:
+                        if not arg['positional']:
+                            argv.append(arg['name'])
+                        argv.append(values[arg['name']])
+                first = call(*argv)
+                self.assertEqual(first['state'], 'queued')
+                found = call('lookup', '--key', values['--key'])
+                self.assertEqual(first['request_id'], found['request_id'])
+                queue.tick(adapter, dispatch=True)
+                receipt = call('wait', found['request_id'], '--timeout', '2')
+                self.assertEqual((receipt['state'], receipt['task_id'], adapter.deliver_calls), ('confirmed', 101, 1))
+            finally:
+                self._stop_server(srv, thread)
+
     def _start_server(
         self,
         state_dir: Path,
@@ -212,7 +246,8 @@ class LoopbackIntegrationTest(unittest.TestCase):
                 raw_text = resp.read().decode("utf-8")
                 return int(resp.status), json.loads(raw_text), raw_text
         except urllib.error.HTTPError as exc:
-            raw_text = exc.read().decode("utf-8")
+            with exc:
+                raw_text = exc.read().decode("utf-8")
             return int(exc.code), json.loads(raw_text), raw_text
 
     def _assert_no_secrets(self, text: str, secrets: List[str]) -> None:

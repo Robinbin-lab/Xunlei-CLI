@@ -2,7 +2,11 @@
 
 Not a release or a license grant. No public tap, bottle or tag. 暂不授权开源，不发布标签、二进制或公共 tap。
 
-From a clean, reviewed checkout, create a local-only formula. 在审核过的干净克隆中生成本地配方：
+Run `python3 -B scripts/verify_release.py` in a clean checkout for offline checks, two builds, formula syntax, temporary install, CLI discovery, simulation and uninstall. This does **not** run Homebrew or dispatch. 在干净仓库执行此命令自动预验收；不安装 Homebrew 软件、不发任务。成功仅代表本地工程检查通过。
+
+Version source: `thunderctl/__init__.py`. Use `X.Y.Z.devN` for development, `X.Y.ZbN` for beta, `X.Y.ZrcN` for candidates and `X.Y.Z` for stable. Keep both READMEs and release notes aligned. CLI contract and HTTP schema are independent; incompatible changes require a new contract or API major version. 版本号以该模块为准，更新时同步双语首页和版本说明。CLI 与 HTTP 契约独立演进，破坏性变更须升对应契约主版本。
+
+From a clean, reviewed checkout, create a local-only formula outside your home. 在审核过的干净克隆中生成本地配方（输出目录必须在用户主目录之外）：
 
 ```sh
 set -eu

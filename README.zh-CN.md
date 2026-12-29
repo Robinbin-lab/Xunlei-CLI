@@ -16,6 +16,10 @@ python3 -B -m thunderctl --text demo
 
 看到 `simulation: yes`、`queued` → `confirmed` 和 `simulated tasks: 1`，说明同键提交两次只建了一个模拟任务。演示使用临时队列，不读用户配置、不联网、不启服务或原生助手，不能证明迅雷实机兼容。
 
+## 不装 Skill，Agent 怎么用？
+
+把可信命令的路径交给 Agent，告诉它「先执行 `thunderctl describe`，再查询所需命令」。例如 `thunderctl describe add` 只返回参数、风险和示例，不会入队。调用方应独立限制授权；[接入示例](examples/agent.py)只运行发现和模拟。
+
 ## 在 macOS 上安装
 
 完整安装还需要 Xcode 命令行工具。在源码目录执行：
@@ -27,6 +31,10 @@ make install PREFIX="$HOME/.local"
 ```
 
 安装会编译三个原生助手，不启动服务、不注册 LaunchAgent。已有同名工具时换用独立前缀。随后按[仅入队教程](docs/tutorial.md)用合成样本走完检查、入队和查询，不需要真实资源。
+
+安装后用 `thunderctl --zh compat` 检查版本、会话和控制器冲突，无需先初始化。检查失败就停止，不关闭现有控制器。独立环境首次设置用 `thunderctl --zh init`，按提示输入已有目录，再用 `thunderctl --zh doctor` 检查。中文选项放在命令名前；自动化默认使用 JSON。
+
+升级前停止测试服务，保留状态备份，在新源码下用相同前缀重跑安装；修改过的受管文件会阻止替换。不要混用手动和 Homebrew 安装。见[打包与回退](docs/beta.md)、[版本说明](docs/release-notes.md)、[安全政策](SECURITY.md)、[贡献说明](CONTRIBUTING.md)与[权属声明](NOTICE.md)。
 
 ## 如何读回执
 

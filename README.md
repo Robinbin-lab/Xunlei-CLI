@@ -16,6 +16,10 @@ python3 -B -m thunderctl --text demo
 
 Expect `simulation: yes`, `queued` → `confirmed` and one simulated task despite two submissions with the same key. The queue is temporary. No service, network, user configuration or native helpers are used. This does not test Thunder compatibility.
 
+## Agents without a Skill
+
+Give the agent a trusted executable path and one instruction: start with `thunderctl describe`. For instance, `thunderctl describe add` explains arguments, effects and examples without submitting anything. Keep authorization in the caller. The [subprocess example](examples/agent.py) uses discovery and simulation only.
+
 ## Install on macOS
 
 For the full CLI, install Xcode Command Line Tools first, then run:
@@ -25,6 +29,8 @@ make install PREFIX="$HOME/.local"
 "$HOME/.local/bin/thunderctl" --version
 "$HOME/.local/bin/thunderctl" --help
 ```
+
+Run `thunderctl compat` before initialization. Stop on session, version or controller conflicts; leave existing controllers alone. `--zh` before `init` or `doctor` selects Chinese prompts and diagnostics. To upgrade, stop the test service, back up state and repeat installation from the new source with the same prefix. Modified targets block replacement. Do not mix Homebrew and manual installations. See [rehearsal](docs/beta.md), [release notes](docs/release-notes.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md) and [rights](NOTICE.md).
 
 Installation builds three native helpers. It starts no service and registers no LaunchAgent. Choose a separate prefix if another tool uses the same name. Follow the [queue-only tutorial](docs/tutorial.md) to inspect a synthetic sample, submit it and look up the receipt without real content.
 

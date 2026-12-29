@@ -32,6 +32,9 @@ class CliError(RuntimeError):
 class _JsonArgumentParser(argparse.ArgumentParser):
     """ArgumentParser that reports syntax errors as JSON on stdout."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def error(self, message: str) -> None:
         _emit({"ok": False, "schema_version": SCHEMA_VERSION, "error": "invalid_arguments",
                "hint": "Check thunderctl --help or thunderctl COMMAND --help."})
@@ -39,6 +42,10 @@ class _JsonArgumentParser(argparse.ArgumentParser):
 
 
 def _emit(payload: dict) -> None:
+    if _text.get() == 'zh':
+        from .localize import render
+        print(render(payload), flush=True)
+        return
     if not _text.get():
         print(json.dumps(payload), flush=True)
         return
@@ -118,8 +125,12 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if args.root is None:
         if not sys.stdin.isatty():
             raise CliError('init requires --root PATH without a terminal')
-        print('Existing absolute download root (blank cancels): ', file=sys.stderr, end='', flush=True)
-        args.root = sys.stdin.readline().rstrip('\r\n')
+        if args.zh:
+            from .localize import prompt_root
+            args.root = prompt_root()
+        else:
+            print('Existing absolute download root (blank cancels): ', file=sys.stderr, end='', flush=True)
+            args.root = sys.stdin.readline().rstrip('\r\n')
         if not args.root.strip():
             raise CliError('initialization cancelled')
     config.initialize(args.state, args.root, args.port)
@@ -144,6 +155,15 @@ def _show_config(args: argparse.Namespace) -> int:
         }
     )
     return 0
+
+
+def _compat(args: argparse.Namespace) -> int:
+    from .adapter import Thunder, _EXPECTED_SHORT_VERSION, _EXPECTED_BUILD_VERSION
+    checks = Thunder().diagnostics()
+    _emit(dict(ok=all(checks.values()), schema_version=1, version=__version__,
+               required_version=_EXPECTED_SHORT_VERSION, required_build=_EXPECTED_BUILD_VERSION,
+               **checks, blockers=[k for k, passed in checks.items() if not passed]))
+    return 0 if all(checks.values()) else 1
 
 
 def _doctor(args: argparse.Namespace) -> int:
@@ -446,12 +466,24 @@ def _build_parser() -> argparse.ArgumentParser:
     state_parent = argparse.ArgumentParser(add_help=False)
     state_parent.add_argument("--state", type=Path, default=argparse.SUPPRESS)
 
-    parser = _JsonArgumentParser(prog="thunderctl")
-    parser.add_argument('--text', action='store_true', help='human output instead of default JSON')
+    from .discovery import POLICY, describe
+    parser = _JsonArgumentParser(prog="thunderctl", description='Agents: start with thunderctl describe (JSON). Try demo offline.')
+    human = parser.add_mutually_exclusive_group()
+    human.add_argument('--text', action='store_true', help='human output instead of default JSON')
+    human.add_argument('--zh', action='store_true', help='中文提示与诊断（默认输出 JSON）')
     parser.add_argument("--state", type=Path, default=config.DEFAULT_STATE, help="state directory path")
     parser.add_argument("--version", action="version", version=f"thunderctl {__version__}")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    info = subparsers.add_parser('describe', help='offline JSON command catalog, arguments and safety policy')
+    info.add_argument('name', nargs='?', choices=sorted(POLICY), help='command to explain')
+    def show(ns):
+        _emit(describe(parser, ns.name))
+        return 0
+    info.set_defaults(handler=show)
+    compat = subparsers.add_parser('compat', help='read-only app and controller checks; no config required')
+    compat.set_defaults(handler=_compat)
 
     p_init = subparsers.add_parser("init", parents=[state_parent], help="initialize state and config")
     p_init.add_argument("--root", help="existing absolute root; prompts in a terminal if omitted")
@@ -529,9 +561,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
-    mode = _text.set(args.text)
+    raw = sys.argv[1:] if argv is None else argv
+    args = argparse.Namespace(command=None)
+    mode = _text.set('zh' if raw and raw[0] == '--zh' else False)
     try:
+        args = parser.parse_args(raw)
+        _text.set('zh' if args.zh else args.text)
         return args.handler(args)
     except Exception as exc:
         error = str(exc) if isinstance(exc, (CliError, config.ConfigError, torrent.MetadataError)) else "operation_failed"
