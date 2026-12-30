@@ -24,6 +24,12 @@ _EXPECTED_SHORT_VERSION = "5.80.8"
 _EXPECTED_BUILD_VERSION = "66675"
 _PREF_KEYS = ("silentCreatingBTTask", "LastSavePath")
 _RECOVERY_FILENAME = "adapter-recovery.json"
+# Thunder's stored representation is not the public submission grammar.
+# Only a complete record can confirm; an embedded link can only block a duplicate.
+_STORED_ED2K = re.compile(
+    r'ed2k://\|file\|[^|\r\n\x00]+\|([0-9]{1,19})\|([0-9a-f]{32})\|(?:h=[a-z2-7]{32}\|)?(?:/|\Z)',
+    re.ASCII | re.IGNORECASE,
+)
 
 
 def _has_nonempty_select_set(value: Any) -> bool:
@@ -159,7 +165,7 @@ class Thunder:
             live = recycled not in (1, "1")
             url = params.get('url')
             if live and isinstance(url, str) and url.lower().startswith('ed2k:'):
-                match = re.search(r'(?i)ed2k://\|file\|[^|\r\n]+\|([0-9]{1,19})\|([a-f0-9]{32})\|/', url)
+                match = _STORED_ED2K.search(url)
                 if not match:
                     raise RuntimeError('unreadable file identity')
                 tasks.append(dict(task_id=int(task_id), btih='ed2k:' + match[2].lower(),

@@ -382,6 +382,36 @@ class ThunderAdapterTests(unittest.TestCase):
 
         self.assertTrue((self.state_dir / "adapter-recovery.json").is_file())
 
+    def test_stored_ed2k_variants_do_not_block_unrelated_tasks(self):
+        from thunderctl import links
+        base = '|'.join(('ed2k://', 'file', 'sample.bin', '17', 'A'*32, ''))
+        aich = 'h=' + 'B2'*16 + '|'
+        urls = [base + suffix for suffix in ('/', '', aich + '/', aich)]
+        duplicated = urls[0] * 2
+        rows = [(i, 2, 3, json.dumps(dict(url=url, download_path='/example/task')))
+                for i, url in enumerate(urls + [duplicated], 1)]
+        rows.append((6, 1, 3, json.dumps(dict(info_hash='b'*40, select_set=[0], download_path='/example/bt'))))
+        _create_db(self.db_path, rows)
+        tasks = {t['task_id']: t for t in self._make_adapter().snapshot()}
+        for i in range(1, 6):
+            self.assertEqual(tasks[i]['btih'], 'ed2k:' + 'a'*32)
+            self.assertEqual(tasks[i]['link_size'], 17)
+            self.assertEqual(tasks[i]['eligible'], i != 5)
+            self.assertIsNone(tasks[i]['completed_bytes'])
+        self.assertTrue(tasks[6]['eligible'])
+        for url in urls[1:] + [duplicated]:
+            with self.assertRaises(ValueError):
+                links.inspect(url)
+
+    def test_stored_ed2k_rejects_invalid_trailers(self):
+        from unittest.mock import patch
+        adapter = self._make_adapter()
+        for tail in ('h=short|/', 'h='+'0'*32+'|', 'p=other|/', '\n'):
+            params = json.dumps(dict(url='|'.join(('ed2k://', 'file', 'sample.bin', '17', 'a'*32, tail))))
+            with patch.object(adapter, '_read_tasks', return_value=[(1, 2, 3, params, 0, 1, None)]):
+                with self.assertRaisesRegex(RuntimeError, 'unreadable file identity'):
+                    adapter.snapshot()
+
     def test_completed_bytes_require_consistent_evidence(self):
         params = dict(select_set=[0], info_hash='a'*40, download_path='/example/task')
         details = dict(subtask=[dict(index=0, is_select=1, state=3, file_size=5, download_size=5, checked_size=5)])

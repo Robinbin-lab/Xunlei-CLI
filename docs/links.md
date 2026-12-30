@@ -4,6 +4,10 @@ Not validated against a live client. Use only trusted, lawful material. Never pu
 
 未实机验收。仅使用可信、合法的自备资源。原文保存在本机私有队列中，**不加密**。不要将链接放进参数、请求键、工单或日志。保留升级前快照，不要用旧版打开含直链的队列。
 
+When reading existing Thunder tasks only, an optional AICH `h=` field and omitted final slash are recognized. This does not change what `add-link` accepts.
+
+仅读取迅雷已有任务时，兼容可选的 AICH `h=` 字段和省略末尾 `/` 的写法。新提交仍使用 `|/` 结尾的无扩展格式。
+
 ```sh
 # Queue only / 仅入队：use a disposable custom state running serve
 thunderctl --state "$SANDBOX" add-link --dir "$EMPTY_TASK_DIR" --key "$UNIQUE_KEY" < "$PRIVATE_INPUT"
