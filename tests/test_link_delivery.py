@@ -131,6 +131,124 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(items[0]['btih'], items[1]['btih'])
         self.assertEqual(items[0]['link_size'], 2048)
 
+    @contextlib.contextmanager
+    def _bridge(self, outcome='awaiting_confirmation:followup_window', timeout=0):
+        t = Thunder(self.state, wait_timeout=timeout, poll_interval=0)
+        t.allow_links = True
+        prior = dict(LastSavePath=dict(present=True, value='/old'))
+        with patch.object(t, 'preflight'), patch.object(t, '_link_pref', return_value='/fixed'), \
+                patch.object(t, '_read_prefs', return_value=prior), patch.object(t, '_read_tasks'), \
+                patch('thunderctl.adapter.subprocess.run') as helper:
+            helper.return_value.stdout = outcome
+            yield t, helper
+            helper.assert_called_once()
+
+    def _bt_row(self, task=7, **changes):
+        params = dict(download_path=self.dest, info_hash=links.inspect(_magnet())['identity'], select_set=[0])
+        params.update(changes)
+        return task, 1, 1, json.dumps(params), 0, None, None
+
+    def test_followup_waits_for_bt_metadata_then_commits_and_cleans(self):
+        rid = self.q.enqueue_link(_magnet(), self.dest, 'key')['request_id']
+        with self._bridge(timeout=1) as (t, helper):
+            url_only = self._bt_row(url=_magnet(), info_hash=None, select_set=[])
+            t._read_tasks.side_effect = [[], [url_only], [self._bt_row()], [self._bt_row()]]
+            self.assertEqual(self.q.tick(t, dispatch=True)['task_id'], 7)
+            self.assertEqual(t._read_tasks.call_count, 4)
+            self.assertFalse(t._recovery_path().exists())
+            self.assertEqual(self.q.get(rid)['state'], 'confirmed')
+            self.assertIsNone(self.q.tick(t, dispatch=True))
+
+    def test_followup_without_unique_evidence_retains_journal_even_after_reconcile(self):
+        rid = self.q.enqueue_link(_magnet(), self.dest, 'key')['request_id']
+        with self._bridge() as (t, helper):
+            both = [self._bt_row(), self._bt_row(8)]
+            t._read_tasks.side_effect = [[], both, both, [self._bt_row()]]
+            self.assertEqual(self.q.tick(t, dispatch=True)['state'], 'unknown')
+            self.assertTrue(t._recovery_path().exists())
+            self.assertIsNone(self.q.tick(t, dispatch=True))
+            self.assertEqual(self.q.reconcile(rid, t)['task_id'], 7)
+            self.assertTrue(t._recovery_path().exists())
+
+    def test_followup_with_no_task_never_repeats_or_clears(self):
+        self.q.enqueue_link(_magnet(), self.dest, 'key')
+        self.q.enqueue_link(_ed2k(), self.dest + '-next', 'next')
+        with self._bridge() as (t, helper):
+            t._read_tasks.return_value = []
+            self.assertEqual(self.q.tick(t, dispatch=True)['state'], 'unknown')
+            self.assertIsNone(Queue(self.state, self.roots, probe=self.probe).tick(t, dispatch=True))
+            self.assertEqual(self.q.lookup('next')['state'], 'queued')
+            self.assertTrue(t._recovery_path().exists())
+
+    def test_followup_conflict_after_commit_stops_without_changing_receipt(self):
+        self.q.enqueue_link(_magnet(), self.dest, 'key')
+        with self._bridge() as (t, helper):
+            t._read_tasks.side_effect = [[], [self._bt_row()], [self._bt_row()]]
+            t._link_pref.side_effect = ['/fixed', '/fixed', '/user-change']
+            with self.assertRaisesRegex(RuntimeError, 'preferences changed'):
+                self.q.tick(t, dispatch=True)
+            self.assertEqual(self.q.lookup('key')['task_id'], 7)
+            self.assertTrue(t._recovery_path().exists())
+
+    def test_replaced_journal_is_not_removed_by_confirmation(self):
+        self.q.enqueue_link(_magnet(), self.dest, 'key')
+        with self._bridge() as (t, helper):
+            def after_press():
+                yield []
+                yield [self._bt_row()]
+                other = self.state / 'replacement'
+                other.write_text('{}')
+                other.replace(t._recovery_path())
+                yield [self._bt_row()]
+            t._read_tasks.side_effect = after_press()
+            with self.assertRaisesRegex(RuntimeError, 'journal changed'):
+                self.q.tick(t, dispatch=True)
+            self.assertEqual(self.q.lookup('key')['task_id'], 7)
+            self.assertEqual(t._recovery_path().read_text(), '{}')
+
+    def test_failed_observation_still_checks_preferences_and_retains_journal(self):
+        self.q.enqueue_link(_magnet(), self.dest, 'key')
+        with self._bridge() as (t, helper):
+            t._read_tasks.side_effect = [[], RuntimeError('unavailable')]
+            self.assertEqual(self.q.tick(t, dispatch=True)['state'], 'unknown')
+            self.assertEqual(t._read_prefs.call_count, 2)
+            self.assertTrue(t._recovery_path().exists())
+
+    def test_only_post_press_followup_can_use_initial_match(self):
+        self.q.enqueue_link(_magnet(), self.dest, 'key')
+        with self._bridge('awaiting_confirmation:button_unverified') as (t, helper):
+            t._read_tasks.side_effect = [[], [self._bt_row()]]
+            self.assertEqual(self.q.tick(t, dispatch=True)['state'], 'unknown')
+            self.assertEqual(t._read_tasks.call_count, 1)
+            self.assertTrue(t._recovery_path().exists())
+
+    def test_native_pre_input_block_is_unsent_and_clean(self):
+        self.q.enqueue_link(_magnet(), self.dest, 'key')
+        with self._bridge('blocked_before_click:existing_window') as (t, helper):
+            t._read_tasks.return_value = []
+            self.assertEqual(self.q.tick(t, dispatch=True)['state'], 'failed')
+            self.assertFalse(t._recovery_path().exists())
+
+    def test_aich_is_preserved_for_delivery_and_plain_id_blocks_duplicates(self):
+        link = _ed2k(suffix='h=' + 'ABCD2345' * 4 + '|/')
+        self.q.enqueue_link(link, self.dest, 'key')
+        with self.assertRaises(ValueError):
+            self.q.enqueue_link(_ed2k(), self.dest + '-next', 'next')
+        with self._bridge('button_dispatched:official_verification_required') as (t, helper):
+            row = (9, 2, 1, json.dumps(dict(url=link, download_path=self.dest)), 0, None, None)
+            t._read_tasks.side_effect = [[], [row], [row]]
+            self.assertEqual(self.q.tick(t, dispatch=True)['task_id'], 9)
+            self.assertEqual(json.loads(helper.call_args.kwargs['input'])['url'], link)
+            self.assertFalse(t._recovery_path().exists())
+
+    def test_ed2k_size_mismatch_does_not_clear_even_on_normal_press(self):
+        self.q.enqueue_link(_ed2k(), self.dest, 'key')
+        with self._bridge('button_dispatched:official_verification_required') as (t, helper):
+            row = (9, 2, 1, json.dumps(dict(url=_ed2k(size='99'), download_path=self.dest)), 0, None, None)
+            t._read_tasks.side_effect = [[], [row], [row]]
+            self.assertEqual(self.q.tick(t, dispatch=True)['state'], 'unknown')
+            self.assertTrue(t._recovery_path().exists())
+
     def test_last_path_guard(self):
         t = Thunder(self.state)
         prior = dict(present=True, value='/previous')

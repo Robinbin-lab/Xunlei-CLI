@@ -4,7 +4,7 @@
 
 **Control Thunder on macOS from a terminal, script or AI agent.** Submit your own torrent, keep the request ID, and check whether Thunder actually created a task. No GUI scripting required.
 
-> `0.1.0b1` is a private Beta candidate for **Thunder 5.80.8 (build 66675)** in an unlocked local session. A controlled trial confirmed BT task creation, not file completion. Magnet confirmation remains unresolved; ED2K dispatch is unverified. Keep [experimental links](docs/links.md) disabled. No public tap or open-source license yet. Do not replace a working controller.
+> `0.1.0b2` is a private Beta candidate for **Thunder 5.80.8 (build 66675)** in an unlocked local session. Controlled trials confirmed BT task creation and verified one downloaded file each for ED2K and magnet. The [follow-up window fix](docs/release-notes.md) has offline coverage only. Keep [experimental links](docs/links.md) disabled outside authorized tests. No public tap or open-source license. Do not replace a working controller.
 
 ## Try it without starting Thunder
 

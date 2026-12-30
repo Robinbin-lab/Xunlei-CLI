@@ -1,7 +1,7 @@
 # `thunderctl` HTTP API & Agent Protocol / 接口与 Agent 协议
 
-> **Target / 支持目标:** Running, unlocked Thunder `5.80.8` (build `66675`) on macOS (`0.1.0b1`, full acceptance pending).
-> **Scope / 适用范围:** Unofficial local tool. Use only your own lawful BitTorrent v1 `.torrent` files (`<= 1 MiB`). Examples below are synthetic.
+> **Target / 支持目标:** Running, unlocked Thunder `5.80.8` (build `66675`) on macOS (full acceptance pending).
+> **Scope / 适用范围:** Unofficial local tool. Use your own lawful BitTorrent v1 `.torrent` files (`<= 1 MiB`); [magnet and ED2K](links.md) are experimental. Examples below are synthetic.
 
 ---
 

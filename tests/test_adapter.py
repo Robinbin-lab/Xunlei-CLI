@@ -399,7 +399,9 @@ class ThunderAdapterTests(unittest.TestCase):
             self.assertEqual(tasks[i]['eligible'], i != 5)
             self.assertIsNone(tasks[i]['completed_bytes'])
         self.assertTrue(tasks[6]['eligible'])
-        for url in urls[1:] + [duplicated]:
+        # New input allows one AICH root, but not the stored missing slash.
+        self.assertEqual(links.inspect(base + aich + '/'), links.inspect(base + '/'))
+        for url in (base, base + aich, duplicated):
             with self.assertRaises(ValueError):
                 links.inspect(url)
 

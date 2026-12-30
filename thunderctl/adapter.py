@@ -11,7 +11,7 @@ import stat
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import links
 from .completion import completed_size, reported_complete
@@ -321,10 +321,13 @@ class Thunder:
         path.unlink()
         return "resolved"
 
-    def _wait_for_directory(self, target_dir: str) -> None:
+    def _wait_for_directory(self, target_dir: str, *, identity: str | None = None) -> None:
         deadline = time.monotonic() + max(0.0, self._wait_timeout)
         while True:
-            if any(item["directory"] == target_dir for item in self.snapshot()):
+            # A magnet can first appear as a URL-only row without BT metadata.
+            if any(item['directory'] == target_dir and
+                   (identity is None or (item['btih'] == identity and item.get('eligible')))
+                   for item in self.snapshot()):
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -379,10 +382,11 @@ class Thunder:
             'expected': data['destination'], 'original': prior['value']})
         return 'already_restored' if self._recover_link(data, False) == 'already_restored' else 'conflict'
 
-    def deliver_link(self, link: str, directory: str, *, reserve_bytes=None) -> None:
+    def deliver_link(self, link: str, directory: str, *, reserve_bytes=None) -> Callable[[], None]:
+        """Press at most once. Return journal cleanup for a committed task match only."""
         if not self.allow_links or not Path(directory).is_absolute():
             raise RuntimeError('link delivery unavailable')
-        links.inspect(link, reserve_bytes)
+        info = links.inspect(link, reserve_bytes)
         try:
             self.preflight()
             original = self._link_pref()
@@ -397,20 +401,36 @@ class Thunder:
             json.dump(data, out)
             out.flush()
             os.fsync(out.fileno())
+            written = os.fstat(out.fileno())
+
+        def clear_restored_journal() -> None:
+            if self._recover_link(data, False) != 'already_restored':
+                raise RuntimeError('link preferences changed')
+            current = journal.lstat()
+            if not os.path.samestat(written, current) or written.st_ctime_ns != current.st_ctime_ns:
+                raise RuntimeError('journal changed')
+            journal.unlink()
+
         result = subprocess.run([str(helper('thunder-link-helper'))], text=True, capture_output=True,
                                 input=json.dumps(dict(url=link, directory=directory, original=original)),
                                 check=True, timeout=30)
         outcome = result.stdout.strip()
-        if outcome == 'button_dispatched:official_verification_required':
-            self._wait_for_directory(directory)
-        if self._recover_link(data, True) != 'already_restored':
-            raise RuntimeError('link preference recovery required')
+        # Both outcomes follow one successful button press. Never touch a follow-up
+        # window. Only the queue can prove a unique new, previously unused task ID.
+        pressed = outcome in ('button_dispatched:official_verification_required',
+                              'awaiting_confirmation:followup_window')
+        try:
+            if pressed:
+                self._wait_for_directory(directory, identity=info['identity'])
+        finally:
+            if self._recover_link(data, True) != 'already_restored':
+                raise RuntimeError('link preference recovery required')
         if re.fullmatch(r'blocked_before_click:[a-z_]+', outcome):
-            journal.unlink()
+            clear_restored_journal()
             raise links.NotBound('link blocked before input')
-        if outcome != 'button_dispatched:official_verification_required':
+        if not pressed:
             raise RuntimeError('link action not verified')
-        journal.unlink()
+        return clear_restored_journal
 
     def deliver(self, torrent_path: Path, directory: str) -> None:
         """Temporarily set Thunder BT prefs, open torrent, and safely restore prefs."""

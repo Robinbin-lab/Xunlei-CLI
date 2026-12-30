@@ -60,6 +60,16 @@ class InspectLinksTests(unittest.TestCase):
             res = inspect(_ed2k(name=quote("\u6837\u4f8b 01.iso", safe=""), size="4096", digest=h))
             self.assertEqual(res, {"kind": "ed2k", "identity": f"ed2k:{digest}", "total_size": 4096})
 
+    def test_ed2k_optional_aich_only(self) -> None:
+        root = _sample_btih()[2]
+        for valid in (root, root.lower()):
+            self.assertEqual(inspect(_ed2k(suffix=f'h={valid}|/')), inspect(_ed2k()))
+        for suffix in ('h=|/', f'h={root}|', f'h={root[:-1]}|/', f'h={root}A|/',
+                       f'h={root[1:]}0|/', f'h={root}|h={root}|/', f's={root}|/',
+                       f'h={root}|sources,example.invalid|/', f'h={root}|/extra'):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                inspect(_ed2k(suffix=suffix))
+
     def test_length_boundary(self) -> None:
         prefix = _magnet(dn="")
         exact_4096 = prefix + "a" * (4096 - len(prefix))

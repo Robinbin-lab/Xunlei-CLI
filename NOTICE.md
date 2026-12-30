@@ -1,12 +1,12 @@
 # Legal & Rights Notice / 权属与声明
 
-## Rights & No License Grant / 权属未清与不授予许可
+## Authority to license is not a license grant / 有权授权不等于已授权
 
-- Ownership, authorship, and distribution rights for this development preview (`0.1.0b1`) are not yet cleared.
-- **No license is granted.** No permission is given to redistribute, publish, relicense, or use this repository under any open-source or commercial license until rights are verified and a formal license is approved.
+- The project maintainer has confirmed authority to license the candidate code, including components extracted from the original project.
+- **No license is granted.** This private preview does not grant permission to redistribute, publish or relicense the code. An open-source license would require a separate, explicit decision.
 - This notice intentionally names no authors, copyright holders, organizations, or contact channels.
-- 本开发预览（`0.1.0b1`）的权属、署名与分发权利尚未完成核实。
-- **当前不授予任何许可。** 在权属厘清并正式批准许可证前，不授予任何开源、再分发、再许可或商业使用授权。
+- 项目维护者已确认有权为候选代码（包括从原项目提取的组件）授予许可。
+- **当前不授予任何许可。** 本内部预览不授予再分发、公开发布或再许可的权利。采用开源许可证须另行明确批准。
 - 本声明不虚构亦不列明作者、版权方、组织或联系渠道。
 
 ## Third-Party Trademarks / 第三方商标与非官方声明

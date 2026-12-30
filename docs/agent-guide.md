@@ -2,7 +2,7 @@
 
 Default `serve` persists requests even with dispatch off. Enabling it later processes the backlog. Stop if disabled unless explicitly authorized to queue only. 默认仍持久入队，开启派发会处理积压；禁派发时除非明确要求只排队，否则停止。
 
-> **Target / 支持目标:** Running, unlocked Thunder `5.80.8` (build `66675`) on macOS (`0.1.0b1`, full acceptance pending).
+> **Target / 支持目标:** Running, unlocked Thunder `5.80.8` (build `66675`) on macOS (full acceptance pending).
 > **Optional Skill / 可选技能:** [`skills/thunderctl/SKILL.md`](../skills/thunderctl/SKILL.md)
 > **Protocol Reference / 协议参考:** [`docs/api.md`](api.md) | [`docs/maintenance.md`](maintenance.md)
 

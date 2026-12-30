@@ -345,12 +345,12 @@ class Queue:
             if task_id is None:
                 conn.rollback()
                 return None
-            conn.execute(
+            updated = conn.execute(
                 "UPDATE requests SET state = 'confirmed', task_id = ? WHERE request_id = ? AND state = 'unknown'",
                 (task_id, request_id),
             )
             conn.commit()
-            return task_id
+            return task_id if updated.rowcount == 1 else None
 
     def tick(self, adapter: Any, *, dispatch: bool) -> Optional[Dict[str, Any]]:
         """Execute at most one queued request when dispatch is enabled and no unknown exists."""
@@ -418,13 +418,14 @@ class Queue:
                     return None
                 conn.commit()
 
+            finish_link: Optional[Callable[[], None]] = None
             try:
                 if direct:
                     try:
                         if budget is None:
-                            adapter.deliver_link(link, norm_dir)
+                            finish_link = adapter.deliver_link(link, norm_dir)
                         else:
-                            adapter.deliver_link(link, norm_dir, reserve_bytes=budget)
+                            finish_link = adapter.deliver_link(link, norm_dir, reserve_bytes=budget)
                     except links.NotBound:
                         with contextlib.closing(self._connect()) as conn:
                             conn.execute("UPDATE requests SET state='failed' WHERE request_id=? AND state='unknown'", (rid,))
@@ -436,7 +437,13 @@ class Queue:
                 return _receipt(rid, "unknown", None)
 
             task_id = self._confirm_if_matched(rid, row["btih"], norm_dir, before_snap, after_snap)
-            return _receipt(rid, "confirmed", task_id) if task_id is not None else _receipt(rid, "unknown", None)
+            if task_id is None:
+                return _receipt(rid, 'unknown', None)
+            # A cleanup conflict must stop the worker, not mask a committed receipt.
+            # Later reconciliation is read-only and never runs this callback.
+            if finish_link is not None:
+                finish_link()
+            return _receipt(rid, 'confirmed', task_id)
 
     def reconcile(self, request_id: str, adapter: Any) -> Dict[str, Any]:
         """Read-only reconciliation against adapter snapshot without resending."""

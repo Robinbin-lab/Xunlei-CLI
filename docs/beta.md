@@ -29,4 +29,4 @@ For an upgrade rehearsal, stop the test server, save the previous source archive
 
 升级预演：停测试服务，分开保留旧归档和私有状态；提高版本后在新目录重新打包，替换测试 tap 配方，再升级、测试并私下核对配置。不要混用安装方式。手动安装遇普通写入错误会尝试回退，不保证断电恢复。回退时在独立前缀安装旧源码，仅在状态格式兼容时使用原状态；遇版本不兼容先停止，不覆盖或重建队列。卸载不清理状态。打包仅包含运行源码、安装脚本、文档和技能；测试和打包命令需在完整 Git 克隆执行。
 
-Before public distribution: clear rights, approve a license, pass [real acceptance](acceptance.md) and CI, bump the version, obtain release approval and use a permanent release URL with a newly verified SHA-256. 公开前须核实权属、选定许可、完成实机验收与 CI、更新版本、获得发布授权，并改用永久发布地址及重新核验的摘要。
+[Authority to license is confirmed](../NOTICE.md), but no license has been granted. Before public distribution: approve a license, pass [isolated acceptance](acceptance.md) and release checks, bump the version, obtain release approval and use a permanent release URL with a newly verified SHA-256. 已确认有权授权，暂不授予许可。公开前须批准许可、完成隔离验收与发布检查、更新版本、获得发布授权，并改用永久发布地址及重新核验的摘要。

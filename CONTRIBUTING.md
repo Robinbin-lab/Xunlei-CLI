@@ -1,13 +1,13 @@
 # Contributing / 贡献说明
 
-> Status: `0.1.0b1` unofficial development preview. Rights and license are not yet cleared.
-> 状态：`0.1.0b1` 非官方开发预览，权属与开源许可尚未明确。
+> Private development preview. Authority to license confirmed; [no license granted](NOTICE.md).
+> 内部开发预览，已确认有权授权，[暂不授予许可](NOTICE.md)。
 
 ## No Code Contributions Yet / 暂不接受代码贡献
 
-- Do not submit code contributions, patches, or pull requests until ownership is cleared, a license is formally approved, and contribution intake is explicitly authorized.
+- Do not submit code contributions, patches, or pull requests until a license is formally approved and contribution intake is explicitly authorized.
 - This repository grants no license and defines no public contribution channel or named maintainers.
-- 在权属厘清、正式批准许可证并明确开放授权之前，暂不接受任何代码贡献、补丁或拉取请求。
+- 在正式批准许可证并明确开放贡献之前，暂不接受任何代码贡献、补丁或拉取请求。
 - 本仓库当前不授予任何许可，也不预设公开贡献渠道或署名维护者。
 
 ## Offline Scope & Redaction / 离线范围与脱敏

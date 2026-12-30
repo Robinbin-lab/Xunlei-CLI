@@ -104,9 +104,13 @@ def _inspect_magnet(link: str, reserve_bytes) -> dict[str, Union[str, int]]:
 
 def _inspect_ed2k(link: str) -> dict[str, Union[str, int]]:
     parts = link[len("ed2k://") :].split("|")
-    if len(parts) != 6 or parts[0] != "" or parts[1] != "file" or parts[5] != "/":
+    if len(parts) not in (6, 7) or parts[:2] != ["", "file"] or parts[-1] != "/":
         raise ValueError("invalid ed2k link")
-    _, _, raw_name, raw_size, raw_hash, _ = parts
+    # Permit only the standard optional AICH root. Keep the original URI intact;
+    # this is syntax validation, not verification of the downloaded data.
+    if len(parts) == 7 and not (parts[5].startswith('h=') and _BASE32_32_RE.fullmatch(parts[5][2:])):
+        raise ValueError('invalid ed2k extension')
+    raw_name, raw_size, raw_hash = parts[2:5]
     _validate_safe_name(raw_name)
     total_size = _parse_positive_size(raw_size)
     if not _HEX32_RE.fullmatch(raw_hash):
