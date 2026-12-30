@@ -19,9 +19,11 @@ python3 -B scripts/package.py "$out"
 ruby -c "$out/thunderctl.rb"
 ```
 
-The generated formula contains a local path; keep it off Git. Syntax is not a Homebrew installation test. On a disposable Mac with Python 3.13 from Homebrew, put the formula in a local test tap, then run `brew install --build-from-source <tap>/thunderctl`, `brew test <tap>/thunderctl` and `brew uninstall <tap>/thunderctl`. Never enable dispatch as part of installation.
+The generated formula contains a local path; keep it off Git. The local rehearsal uses `/usr/bin/python3` (3.9+ from Apple developer tools) and Clang. In an isolated Homebrew prefix, put the formula in a local test tap, then run `brew install --build-from-source <tap>/thunderctl`, `brew test <tap>/thunderctl` and `brew uninstall <tap>/thunderctl`. Never enable dispatch as part of installation.
 
-配方含本机路径，不提交。语法通过不代表安装成功。仅在隔离机用本地 tap 执行上述安装、测试和卸载，安装时不得启用派发。
+配方含本机路径，不提交。使用 Apple 开发工具的 `/usr/bin/python3`（3.9+）和 Clang。在隔离前缀用本地 tap 执行上述安装、测试和卸载，安装时不得启用派发。
+
+Keep `version_scheme 1` from `0.1.0b1` onward: Homebrew otherwise considers the original `0.1.0.dev0` already current. 从首个 Beta 候选版起保留此升级序号，避免旧开发版无法升级。
 
 For an upgrade rehearsal, stop the test server, save the previous source archive and private state separately, then regenerate from a higher version into a new directory. Replace the local tap formula, run `brew upgrade --build-from-source <tap>/thunderctl`, repeat `brew test`, and verify `config` privately. Never mix manual and brew installs in a prefix. The formula includes the optional Skill under `share/thunderctl/skills`; no agent is configured automatically.
 

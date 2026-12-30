@@ -1,8 +1,12 @@
 # Experimental links / 实验性直链
 
-Not validated against a live client. Use only trusted, lawful material. Never put a URL in argv, a key, an issue or a log. Link text is stored in the private queue database, **not encrypted**. Do not downgrade a state containing links; preserve an independent pre-upgrade snapshot.
+Keep link dispatch disabled. A magnet trial returned `unknown`; ED2K dispatch remains untested. Use only trusted, lawful material. Never put a URL in argv, a key, an issue or a log. Link text is stored in the private queue database, **not encrypted**. Do not downgrade a state containing links; preserve an independent pre-upgrade snapshot.
 
-未实机验收。仅使用可信、合法的自备资源。原文保存在本机私有队列中，**不加密**。不要将链接放进参数、请求键、工单或日志。保留升级前快照，不要用旧版打开含直链的队列。
+请保持直链派发关闭。磁力实测返回 `unknown`，ED2K 未实测派发。仅使用可信、合法的自备资源。原文保存在本机私有队列中，**不加密**。不要将链接放进参数、请求键、工单或日志。保留升级前快照，不要用旧版打开含直链的队列。
+
+Thunder can also change `LastSavePath` after input. Stop on a follow-up dialog; do not confirm or resend. Check both directories. New journals allow `recover --apply` to restore the previous recent path only when the current value equals the test destination and the fixed directory is unchanged. Legacy journals lack that evidence. This fix still needs live verification.
+
+输入后迅雷还可能改写最近保存目录 `LastSavePath`。出现后续弹窗就停止，不确认、不重发。核对固定目录与最近目录。新版日志支持 `recover --apply`，仅在固定目录未变、最近目录仍精确等于本次落点时恢复最近目录。旧日志缺少该证据。修复仍待实机复验。
 
 When reading existing Thunder tasks only, an optional AICH `h=` field and omitted final slash are recognized. This does not change what `add-link` accepts.
 

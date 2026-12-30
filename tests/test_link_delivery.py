@@ -131,16 +131,47 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(items[0]['btih'], items[1]['btih'])
         self.assertEqual(items[0]['link_size'], 2048)
 
+    def test_last_path_guard(self):
+        t = Thunder(self.state)
+        prior = dict(present=True, value='/previous')
+        data = dict(link_original='/fixed', last_original=prior, destination=self.dest)
+        def prefs(value):
+            return dict(LastSavePath=dict(present=True, value=value))
+        with patch.object(t, '_link_pref', return_value='/fixed'), patch.object(t, '_run_helper') as run, \
+                patch.object(t, '_read_prefs', side_effect=[prefs('/user'), prefs(self.dest),
+                             prefs(self.dest), prefs('/previous'), prefs(self.dest), prefs(self.dest)]):
+            self.assertEqual(t._recover_link(data, True), 'conflict')
+            self.assertEqual(t._recover_link(data, False), 'restore_needed')
+            run.assert_not_called()
+            self.assertEqual(t._recover_link(data, True), 'already_restored')
+            self.assertEqual(run.call_args.args[0][-1], 'restore-last')
+            self.assertEqual(run.call_args.kwargs['stdin_obj'], dict(expected=self.dest, original='/previous'))
+            self.assertEqual(t._recover_link(data, True), 'conflict')
+
+    def test_interrupt_after_binding_preserves_last_path(self):
+        t = Thunder(self.state)
+        t.allow_links = True
+        prior = dict(present=False, value=None)
+        with patch.object(t, 'preflight'), patch.object(t, '_link_pref', return_value='/fixed'), \
+                patch.object(t, '_read_prefs', return_value={'LastSavePath': prior}), \
+                patch('thunderctl.adapter.subprocess.run') as run:
+            run.return_value.stdout = 'unknown:followup_window'
+            with self.assertRaisesRegex(RuntimeError, 'not verified'):
+                t.deliver_link(_ed2k(), self.dest)
+            self.assertEqual(json.loads(t._recovery_path().read_text())['last_original'], prior)
+
     def test_interruption_leaves_journal_without_link(self):
         t = Thunder(self.state)
         t.allow_links = True
         with patch.object(t, 'preflight'), patch.object(t, '_link_pref', return_value='/initial'), \
+                patch.object(t, '_read_prefs', return_value={'LastSavePath': dict(present=False)}), \
                 patch('thunderctl.adapter.subprocess.run', side_effect=TimeoutError) as run:
             with self.assertRaises(TimeoutError):
                 t.deliver_link(_ed2k(), self.dest)
             self.assertNotIn(_ed2k(), str(run.call_args.args))
         self.assertNotIn(_ed2k(), t._recovery_path().read_text())
         with patch.object(t, '_check_no_legacy_agent'), patch.object(t, '_check_version'), \
+                patch.object(t, '_read_prefs', return_value={'LastSavePath': dict(present=False)}), \
                 patch.object(t, '_check_session'), patch.object(t, '_link_pref', side_effect=['/other', '/initial']):
             self.assertEqual(t.recover(apply=True), 'conflict')
             self.assertEqual(t.recover(apply=True), 'resolved')

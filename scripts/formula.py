@@ -71,18 +71,21 @@ def render_formula(archive: Path, version: Optional[str] = None) -> str:
         digest = _sha256_file(resolved)
     except OSError as exc:
         raise FormulaError(f"cannot read archive: {resolved.name}") from exc
+    # Homebrew sorts 0.1.0.dev0 above 0.1.0b1. Keep the new epoch for later releases.
+    scheme = '' if resolved_version == '0.1.0.dev0' else '\n  version_scheme 1'
     return f'''class Thunderctl < Formula
   desc "Unofficial local CLI and HTTP controller for Thunder on macOS"
   homepage "https://github.com/Robinbin-lab/Xunlei-CLI"
   url "{resolved.as_uri()}"
-  version "{resolved_version}"
+  version "{resolved_version}"{scheme}
   sha256 "{digest}"
 
   depends_on :macos
-  depends_on "python@3.13"
+  depends_on :xcode => :build if !MacOS::CLT.installed?
 
   def install
-    python = Formula["python@3.13"].opt_bin/"python3.13"
+    python = "/usr/bin/python3"
+    system python, "-c", "import sys; sys.exit(sys.version_info < (3, 9))"
     system "make", "install", "PREFIX=#{{prefix}}", "PYTHON=#{{python}}"
     (pkgshare/"skills").install "skills/thunderctl"
   end

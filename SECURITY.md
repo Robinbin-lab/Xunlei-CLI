@@ -1,7 +1,7 @@
 # Security Policy / 安全政策
 
-> `0.1.0.dev0` is an unaccepted development preview with no public release or security portal yet.
-> `0.1.0.dev0` 为尚未验收的开发预览，暂未公开发布，亦未设立公开安全受理渠道。
+> `0.1.0b1` is an unaccepted development preview with no public release or security portal yet.
+> `0.1.0b1` 为尚未验收的开发预览，暂未公开发布，亦未设立公开安全受理渠道。
 
 ## Confidential Disclosure / 保密漏洞披露
 

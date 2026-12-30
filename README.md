@@ -4,7 +4,7 @@
 
 **Control Thunder on macOS from a terminal, script or AI agent.** Submit your own torrent, keep the request ID, and check whether Thunder actually created a task. No GUI scripting required.
 
-> `0.1.0.dev0` is an unofficial development preview, not yet verified against a live Thunder installation. Dispatch targets **Thunder 5.80.8 (build 66675)** running in an unlocked local session only. No Homebrew release or open-source license yet. Do not replace a working controller with this build.
+> `0.1.0b1` is a private Beta candidate for **Thunder 5.80.8 (build 66675)** in an unlocked local session. A controlled trial confirmed BT task creation, not file completion. Magnet confirmation remains unresolved; ED2K dispatch is unverified. Keep [experimental links](docs/links.md) disabled. No public tap or open-source license yet. Do not replace a working controller.
 
 ## Try it without starting Thunder
 
@@ -14,7 +14,16 @@ From the source directory with Python 3.9+, try the queue without installing any
 python3 -B -m thunderctl --text demo
 ```
 
-Expect `simulation: yes`, `queued` → `confirmed` and one simulated task despite two submissions with the same key. The queue is temporary. No service, network, user configuration or native helpers are used. This does not test Thunder compatibility.
+```text
+Result: OK
+simulation: yes
+dispatch enabled: no
+states: ["queued", "confirmed"]
+reused: yes
+simulated tasks: 1
+```
+
+Two submissions with one key create one simulated task. The queue is temporary. No service, network, user configuration or native helpers are used. This does not test Thunder compatibility.
 
 ## Agents without a Skill
 

@@ -1,7 +1,7 @@
 # Contributing / 贡献说明
 
-> Status: `0.1.0.dev0` unofficial development preview. Rights and license are not yet cleared.
-> 状态：`0.1.0.dev0` 非官方开发预览，权属与开源许可尚未明确。
+> Status: `0.1.0b1` unofficial development preview. Rights and license are not yet cleared.
+> 状态：`0.1.0b1` 非官方开发预览，权属与开源许可尚未明确。
 
 ## No Code Contributions Yet / 暂不接受代码贡献
 

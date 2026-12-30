@@ -4,7 +4,7 @@
 
 **用命令行、脚本或 AI Agent 控制 macOS 迅雷。** 提交你自己的种子，拿到可追踪的请求 ID，再核对迅雷是否真的建了任务。无需让 Agent 操作窗口。
 
-> `0.1.0.dev0` 是非官方开发预览，未通过真实迅雷验收。派发仅面向已运行的迅雷 **5.80.8（66675）** 和已解锁的本机会话。尚无 Homebrew 发布，未授予开源许可。请勿替换日用控制器。
+> `0.1.0b1` 是非官方内部 Beta 候选版，仅面向已运行的迅雷 **5.80.8（66675）** 和已解锁的本机会话。受控实测确认 BT 建单，未验证文件下载完成。磁力建单未确认，ED2K 尚未实测派发，请勿开启[实验性直链](docs/links.md)。尚无公开 Homebrew 安装源，未授予开源许可。请勿替换日用控制器。
 
 ## 先试一次，不启动迅雷
 
@@ -14,7 +14,16 @@
 python3 -B -m thunderctl --text demo
 ```
 
-看到 `simulation: yes`、`queued` → `confirmed` 和 `simulated tasks: 1`，说明同键提交两次只建了一个模拟任务。演示使用临时队列，不读用户配置、不联网、不启服务或原生助手，不能证明迅雷实机兼容。
+```text
+Result: OK
+simulation: yes
+dispatch enabled: no
+states: ["queued", "confirmed"]
+reused: yes
+simulated tasks: 1
+```
+
+同键提交两次只建了一个模拟任务。演示使用临时队列，不读用户配置、不联网、不启服务或原生助手，不能证明迅雷实机兼容。
 
 ## 不装 Skill，Agent 怎么用？
 

@@ -2,8 +2,8 @@
 
 > [!WARNING]
 > **Candidate Status / 候选状态声明**
-> `thunderctl` (`0.1.0.dev0`) has **not** yet been verified on physical hardware against a real Thunder installation. This document is an acceptance checklist template only—**do not claim or mark any item as passed** until executed manually on a separately authorized, isolated test Mac.
-> `thunderctl`（`0.1.0.dev0`）**尚未**在物理机与真实迅雷环境中完成实机验收。本清单仅为验收执行模板，在经单独授权的隔离测试机实际手工跑通前，**不得宣称任何项目已通过**。
+> `thunderctl` (`0.1.0b1`) has **not** yet been verified on physical hardware against a real Thunder installation. This document is an acceptance checklist template only—**do not claim or mark any item as passed** until executed manually on a separately authorized, isolated test Mac.
+> `thunderctl`（`0.1.0b1`）**尚未**在物理机与真实迅雷环境中完成实机验收。本清单仅为验收执行模板，在经单独授权的隔离测试机实际手工跑通前，**不得宣称任何项目已通过**。
 
 ---
 
@@ -44,7 +44,7 @@ Stop testing immediately (`Ctrl+C` on `serve`) and **do not** re-enable dispatch
 - [ ] **Step 1 — Offline Tests, Build & Install / 离线测试、编译与安装**
   1. Run offline suite: `python3 -B -m unittest discover -s tests` (all offline tests must pass without Thunder).
   2. Build and install: `make build && make install PREFIX=<PREFIX>`.
-  3. Confirm `<PREFIX>/bin/thunderctl --version` outputs `thunderctl 0.1.0.dev0`.
+  3. Confirm `<PREFIX>/bin/thunderctl --version` outputs `thunderctl 0.1.0b1`.
 
 - [ ] **Step 2 — Pre-Check Preferences & Initialize Isolated State / 记录基线偏好并初始化隔离状态**
   1. Record baseline Thunder preferences (for recovery check later) using `.build/thunder-prefs-helper read` (or `<PREFIX>/libexec/thunderctl/thunder-prefs-helper read`).
@@ -90,7 +90,7 @@ Attach only anonymized verification records to any acceptance report:
 验收报告仅可附带以下匿名化证据：
 
 - **Include / 应包含:**
-  - macOS version + architecture (e.g., `macOS <VER> arm64`), Thunder version/build confirmed (`5.80.8 / 66675`), and `thunderctl --version` (`0.1.0.dev0`).
+  - macOS version + architecture (e.g., `macOS <VER> arm64`), Thunder version/build confirmed (`5.80.8 / 66675`), and `thunderctl --version` (`0.1.0b1`).
   - Pass/fail status per checklist step and observed `thunder-runtime-helper session` lock-transition behavior.
   - Redacted CLI JSON outputs using placeholders (`<PREFIX>`, `<STATE>`, `<ROOT>`, `<SUBDIR>`, `<REQ_ID>`, `<TASK_ID>`).
 - **Exclude / 严禁包含:**

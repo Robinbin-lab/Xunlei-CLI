@@ -285,10 +285,9 @@ class Thunder:
             self._check_no_legacy_agent()
             self._check_version()
             self._check_session()
-            if self._link_pref() != data['link_original']:
-                return 'conflict'
-            if not apply:
-                return 'already_restored'
+            outcome = self._recover_link(data, apply)
+            if outcome == 'conflict' or not apply:
+                return outcome
             if not os.path.samestat(st, path.lstat()):
                 raise RuntimeError('journal replaced')
             path.unlink()
@@ -360,6 +359,26 @@ class Thunder:
             raise RuntimeError('fixed directory unavailable')
         return path
 
+    def _recover_link(self, data, apply):
+        if self._link_pref() != data['link_original']:
+            return 'conflict'
+        if 'last_original' not in data:  # Legacy journal: no evidence for a write.
+            return 'already_restored'
+        prior = _normalize_pref_entry(data['last_original'])
+        if prior['present'] and not isinstance(prior['value'], str):
+            raise RuntimeError('invalid original path')
+        current = self._read_prefs()['LastSavePath']
+        if _entry_equal(current, prior):
+            return 'already_restored'
+        if not current['present'] or current['value'] != data['destination']:
+            return 'conflict'
+        if not apply:
+            return 'restore_needed'
+        tool = self._helper_path(self._prefs_helper, 'thunder-prefs-helper')
+        self._run_helper([str(tool), 'restore-last'], stdin_obj={
+            'expected': data['destination'], 'original': prior['value']})
+        return 'already_restored' if self._recover_link(data, False) == 'already_restored' else 'conflict'
+
     def deliver_link(self, link: str, directory: str, *, reserve_bytes=None) -> None:
         if not self.allow_links or not Path(directory).is_absolute():
             raise RuntimeError('link delivery unavailable')
@@ -367,24 +386,31 @@ class Thunder:
         try:
             self.preflight()
             original = self._link_pref()
+            last = self._read_prefs()['LastSavePath']
+            if last['present'] and not isinstance(last['value'], str):
+                raise RuntimeError('invalid last path')
         except Exception as exc:
             raise links.NotBound('link preflight failed') from exc
         journal = self._recovery_path()
+        data = dict(version=1, link_original=original, destination=directory, last_original=last)
         with os.fdopen(os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as out:
-            json.dump(dict(version=1, link_original=original, destination=directory), out)
+            json.dump(data, out)
             out.flush()
             os.fsync(out.fileno())
         result = subprocess.run([str(helper('thunder-link-helper'))], text=True, capture_output=True,
                                 input=json.dumps(dict(url=link, directory=directory, original=original)),
                                 check=True, timeout=30)
-        if self._link_pref() != original:
-            raise RuntimeError('fixed directory recovery required')
-        journal.unlink()
-        if re.fullmatch(r'blocked_before_click:[a-z_]+', result.stdout.strip()):
+        outcome = result.stdout.strip()
+        if outcome == 'button_dispatched:official_verification_required':
+            self._wait_for_directory(directory)
+        if self._recover_link(data, True) != 'already_restored':
+            raise RuntimeError('link preference recovery required')
+        if re.fullmatch(r'blocked_before_click:[a-z_]+', outcome):
+            journal.unlink()
             raise links.NotBound('link blocked before input')
-        if result.stdout.strip() != 'button_dispatched:official_verification_required':
+        if outcome != 'button_dispatched:official_verification_required':
             raise RuntimeError('link action not verified')
-        self._wait_for_directory(directory)
+        journal.unlink()
 
     def deliver(self, torrent_path: Path, directory: str) -> None:
         """Temporarily set Thunder BT prefs, open torrent, and safely restore prefs."""

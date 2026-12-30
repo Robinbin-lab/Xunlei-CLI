@@ -18,6 +18,19 @@ int main(int argc,const char **argv) { @autoreleasepool {
   NSData *d=[NSJSONSerialization dataWithJSONObject:snapshot() options:NSJSONWritingPrettyPrinted error:nil];
   puts([[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);return 0;
  }
+ if([mode isEqual:@"restore-last"]) {
+  NSData *input=[[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
+  NSDictionary *args=[NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
+  if(![args isKindOfClass:NSDictionary.class]) return 2;
+  id expected=args[@"expected"], prior=args[@"original"];
+  if(![expected isKindOfClass:NSString.class] || ![expected hasPrefix:@"/"] ||
+     (prior!=NSNull.null && ![prior isKindOfClass:NSString.class])) return 2;
+  if(!CFPreferencesSynchronize(app,kCFPreferencesCurrentUser,kCFPreferencesAnyHost) ||
+     ![snapshot()[@"LastSavePath"][@"value"] isEqual:expected]) return 3;
+  CFPreferencesSetValue(CFSTR("LastSavePath"),prior==NSNull.null?NULL:(__bridge CFPropertyListRef)prior,
+                        app,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+  return CFPreferencesSynchronize(app,kCFPreferencesCurrentUser,kCFPreferencesAnyHost)?0:3;
+ }
  if(![mode isEqual:@"write"]) return 2;
  NSData *d=[[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
  NSDictionary *values=[NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
