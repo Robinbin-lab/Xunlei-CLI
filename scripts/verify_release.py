@@ -24,7 +24,7 @@ def _version() -> str:
     version = source_version()
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:\.dev\d+|b\d+|rc\d+)?', version):
         raise ValueError('bad_version')
-    for name in ('README.md', 'README.zh-CN.md', 'docs/release-notes.md'):
+    for name in ('README.md', 'README.en.md', 'docs/release-notes.md'):
         if f'`{version}`' not in (ROOT / name).read_text(encoding='utf-8'):
             raise ValueError('stale_version')
     return version

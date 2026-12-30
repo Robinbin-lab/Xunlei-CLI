@@ -12,7 +12,7 @@ from formula import source_version
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ['Makefile', 'scripts/install.py', 'native/*.m', 'thunderctl/*.py',
-         'README.md', 'README.zh-CN.md', 'NOTICE.md', 'CONTRIBUTING.md', 'SECURITY.md',
+         'README.md', 'README.en.md', 'NOTICE.md', 'CONTRIBUTING.md', 'SECURITY.md',
          'docs/*.md', 'skills/thunderctl/SKILL.md', 'examples/*.py']
 
 

@@ -1,6 +1,6 @@
 # Your first receipt · 第一次取得回执
 
-[Install from source](../README.md) · [源码安装](../README.zh-CN.md) · [API](api.md)
+[Install from source](../README.en.md) · [源码安装](../README.md) · [API](api.md)
 
 This demo uses a one-byte synthetic sample, a private temporary state and a separate port. It writes a real local queue entry but cannot dispatch to Thunder. Use the installed binary in both terminals; adjust the prefix if needed. Stop at any error.
 
