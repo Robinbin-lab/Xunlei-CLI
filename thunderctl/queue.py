@@ -10,12 +10,11 @@ import os
 import sqlite3
 import threading
 import uuid
-import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 
 from . import links, storage, torrent
-from .storage import volume
+from .storage import paths_overlap as _paths_overlap, volume
 
 _MAX_DIR_BYTES = 245
 _LOCKS: Dict[str, threading.Lock] = {}
@@ -46,9 +45,48 @@ def _norm_dir(path_str: str) -> str:
     return str(Path(path_str))
 
 
-def _paths_overlap(a: str, b: str) -> bool:
-    pa, pb = (Path(unicodedata.normalize("NFC", x).casefold()) for x in (a, b))
-    return pa == pb or pa in pb.parents or pb in pa.parents
+@contextlib.contextmanager
+def _read_only(state: Path):
+    """Inspect a queue without creating it or running schema migrations."""
+    path = state / 'queue.db'
+    if path.is_symlink():
+        raise ValueError('unsafe queue')
+    if not path.exists():
+        yield None
+        return
+    if not path.is_file():
+        raise ValueError('unsafe queue')
+    with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+        db.execute('PRAGMA query_only = ON')
+        yield db
+
+
+def uses_root(state: Path, root: str) -> bool:
+    with _read_only(state) as db:
+        return db is not None and any(_paths_overlap(root, row[0])
+                                      for row in db.execute('SELECT directory FROM requests'))
+
+
+def counts(state: Path) -> dict:
+    result = dict(queued=0, unknown=0, failed=0, confirmed=0, queued_links=0)
+    with _read_only(state) as db:
+        if db is not None:
+            for status, kind, count in db.execute('SELECT state, kind, count(*) FROM requests GROUP BY state, kind'):
+                result[status] += count
+                if status == 'queued' and kind != 'torrent':
+                    result['queued_links'] += count
+    return result
+
+
+def pending(state: Path) -> list:
+    """Local review only: no raw links, torrent contents or idempotency keys."""
+    with _read_only(state) as db:
+        if db is None:
+            return []
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute(
+            "SELECT request_id, state, kind, total_size, directory FROM requests "
+            "WHERE state IN ('queued', 'unknown') ORDER BY seq")]
 
 
 def _write_private_atomic(path: Path, data: bytes) -> None:

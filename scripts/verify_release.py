@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tarfile
@@ -17,7 +18,7 @@ from formula import source_version
 ROOT = Path(__file__).resolve().parents[1]
 KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "DEVELOPER_DIR", "SDKROOT")
 CHECKS = ("git_clean", "public_scan", "unit_tests", "reproducible_package", "formula_syntax",
-          "install", "version", "demo", "describe", "agent", "uninstall")
+          "install", "version", "demo", "describe", "agent", "deployment", "uninstall")
 
 def _version() -> str:
     version = source_version()
@@ -68,6 +69,79 @@ def _check_package(tmp: Path, version: str, env: dict[str, str]) -> tuple[dict[s
         return {"ok": True, "sha256": shas[0]}, dirs[0] / arc
     return {"ok": False, "reason": "package_or_sha_mismatch"}, None
 
+def _check_deployment(binary: Path, home: Path, env: dict, make: list, options: list) -> dict:
+    """Exercise real installed processes only on temporary, non-dispatchable states."""
+    state, root, other = home / 'test state', home / 'data', home / 'second root'
+    snapshot, restored = home / 'snapshot', home / 'restored'
+    root.mkdir()
+    other.mkdir()
+
+    def check(ok, stage):
+        if not ok:
+            raise RuntimeError(stage)
+
+    def cmd(*args, target=state, fail=False):
+        proc = _run([str(binary), '--state', str(target), *map(str, args)], home, env)
+        data = _json_dict(proc.stdout) or {}
+        check(proc.returncode == int(fail) and data.get('ok') is (not fail) and 'token' not in data,
+              'deployment:' + str(args[0]))
+        return data
+
+    with socket.socket() as a, socket.socket() as b:
+        for s in (a, b):
+            s.bind(('127.0.0.1', 0))
+        port, alternate = a.getsockname()[1], b.getsockname()[1]
+    check(_run([*make, 'verify-install', *options], home, env).returncode == 0, 'manifest')
+    cmd('init', '--root', root, '--port', alternate)
+    cmd('config', '--port', port)
+    cmd('config', '--add-root', other)
+    check(cmd('config', '--check')['root_count'] == 2, 'roots')
+    cmd('config', '--rotate-token')
+    cmd('config', '--remove-root', other)
+    check(cmd('service', 'status')['running'] is False, 'unexpected startup')
+    # A different local listener is not our server. Do not connect to it or
+    # send credentials when the installed worker cannot bind the configured port.
+    with socket.socket() as occupied:
+        occupied.bind(('127.0.0.1', port))
+        occupied.listen(1)
+        cmd('service', 'start', fail=True)
+        check(cmd('service', 'status')['running'] is False, 'port conflict')
+        check(cmd('lookup', '--key', 'sample', fail=True)['error'] == 'service_mismatch', 'foreign listener')
+        occupied.setblocking(False)
+        try:
+            unexpected, _ = occupied.accept()
+        except BlockingIOError:
+            pass
+        else:
+            unexpected.close()
+            raise RuntimeError('unexpected connection')
+    sample = home / 'sample.torrent'
+    sample.write_bytes(b'd4:infod6:lengthi1e4:name4:demo12:piece lengthi16384e6:pieces20:'
+                       + hashlib.sha1(b'x').digest() + b'ee')
+    try:
+        check(cmd('service', 'start')['dispatch_enabled'] is False, 'startup')
+        check(cmd('health')['dispatch_enabled'] is False, 'health')
+        cmd('service', 'start', fail=True)
+        cmd('config', '--rotate-token', fail=True)
+        cmd('backup', snapshot, fail=True)
+        for action in ('install', 'uninstall'):
+            check(_run([*make, action, *options], home, env).returncode != 0, 'busy prefix')
+        receipt = cmd('add', sample, '--dir', root / 'one', '--key', 'sample')
+        check(receipt['state'] == 'queued', 'queue')
+        check(cmd('service', 'restart')['dispatch_enabled'] is False, 'restart')
+        check(cmd('lookup', '--key', 'sample')['request_id'] == receipt['request_id'], 'lookup')
+        check(cmd('service', 'status')['queue_counts']['queued'] == 1, 'status')
+    finally:
+        check(cmd('service', 'stop')['running'] is False, 'stop')
+    cmd('backup', snapshot)
+    cmd('backup', '--verify', snapshot)
+    cmd('restore', snapshot, '--to', restored, '--port', alternate)
+    check(cmd('service', 'pending', target=restored)['pending'][0]['request_id'] == receipt['request_id'], 'restore')
+    check(_run([*make, 'install', *options], home, env).returncode == 0, 'reinstall')
+    check(cmd('service', 'status')['running'] is False and not any(root.iterdir()), 'safe mode')
+    return {'ok': True, 'dispatch_enabled': False, 'isolated_restore': True}
+
+
 def _check_installed(archive: Path, tmp: Path, home: Path, version: str, env: dict[str, str], checks: dict[str, dict[str, object]]) -> None:
     src_root, prefix = tmp / "src", tmp / "prefix"
     with tarfile.open(archive, "r:gz") as tf:
@@ -94,6 +168,7 @@ def _check_installed(archive: Path, tmp: Path, home: Path, version: str, env: di
     checks["describe"] = _check_json_cmd(bin_path, "describe", home, env)
     agent = _run([sys.executable, '-B', str(src/'examples/agent.py'), str(bin_path)], home, env)
     checks['agent'] = {'ok': agent.returncode == 0 and (_json_dict(agent.stdout) or {}).get('simulation') is True}
+    checks['deployment'] = _check_deployment(bin_path, home, env, mk, mv)
     uninst = _run([*mk, "uninstall", *mv], src, env)
     udata = _json_dict(uninst.stdout)
     removed = udata.get("removed") if udata else None
@@ -102,6 +177,7 @@ def _check_installed(archive: Path, tmp: Path, home: Path, version: str, env: di
         and isinstance(removed, list) and len(removed) == len(installed)
         and not any(udata.get(k) for k in ("kept_modified", "skipped_symlink", "missing"))
         and not bin_path.exists() and not (prefix / "libexec/thunderctl").exists()
+        and (home / 'test state/queue.db').is_file() and (home / 'restored/config.json').is_file()
     )
     checks["uninstall"] = {"ok": True, "removed": len(removed)} if uninst_ok else {"ok": False, "reason": "uninstall_failed"}
 

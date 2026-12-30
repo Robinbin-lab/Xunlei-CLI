@@ -11,6 +11,7 @@ from unittest.mock import patch
 from thunderctl import api, cli, storage
 from thunderctl.queue import Queue
 from test_queue import FakeAdapter, _make_torrent
+from worker_fixture import publish_endpoint
 
 RID = 'b' * 32
 
@@ -40,25 +41,29 @@ class Tracking(unittest.TestCase):
             adapter = FakeAdapter()
             srv = api.make_server(base/'state', q, adapter, self.cfg['token'], 0, dispatch=False)
             self.cfg['port'] = srv.server_address[1]
+            release = publish_endpoint(base/'state', self.cfg['port'])
             thread = threading.Thread(target=srv.serve_forever, args=(.02,))
             thread.start()
             try:
-                lookup = ('lookup','--key','opaque-key')
+                selector = ('--state', str(base/'state'))
+                lookup = (*selector, 'lookup','--key','opaque-key')
                 self.assertEqual(self.invoke(*lookup)[1]['error'], 'not_found')
                 self.assertIsNone(q.tick(adapter, dispatch=True))
                 rid = q.enqueue(_make_torrent(b'test')[0], str(root/'task'), 'opaque-key')['request_id']
                 code, data = self.invoke(*lookup)
                 self.assertEqual((code,data['request_id'],data['state']), (0,rid,'queued'))
                 for token, payload, status in [(None,{},401), (self.cfg['token'],{'idempotency_key':' '},400)]:
-                    self.assertEqual(cli._request_json(self.cfg['port'],'POST','/v1/lookup',token=token,body=payload)[0],status)
+                    self.assertEqual(cli._request_json(self.cfg['port'],'POST','/v1/lookup',token=token,
+                                                       state=base/'state',body=payload)[0],status)
                 with patch.object(cli.time,'sleep',side_effect=lambda _: q.tick(adapter,dispatch=True)):
-                    code, data = self.invoke('wait',rid)
+                    code, data = self.invoke(*selector, 'wait',rid)
                 self.assertEqual((code,data['task_id']), (0,101))
                 self.assertEqual(self.invoke(*lookup)[1]['task_id'],101)
                 self.assertEqual(len(adapter.deliver_calls),1)
             finally:
                 srv.shutdown()
                 srv.server_close()
+                release()
                 thread.join()
 
     def test_terminal_or_invalid_receipts_stop_once(self):

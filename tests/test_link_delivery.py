@@ -13,6 +13,7 @@ from test_queue import FakeAdapter, _make_torrent
 from thunderctl import api, cli, links, storage
 from thunderctl.adapter import Thunder
 from thunderctl.queue import Queue
+from worker_fixture import publish_endpoint
 
 
 class DeliveryTests(unittest.TestCase):
@@ -39,12 +40,13 @@ class DeliveryTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         cfg = dict(port=server.server_port, token='local')
+        self.addCleanup(publish_endpoint(self.state, server.server_port, dispatch=True))
         for allowed, code in [(False, 1), (True, 0), (True, 0)]:
             self.a.allow_links = allowed
             out = io.StringIO()
             with patch.object(cli.config, 'load', return_value=cfg), contextlib.redirect_stdout(out), \
                     patch('sys.stdin', io.TextIOWrapper(io.BytesIO((_ed2k() + '\n').encode()))):
-                self.assertEqual(cli.main(['add-link', '--dir', self.dest, '--key', 'demo']), code)
+                self.assertEqual(cli.main(['--state', str(self.state), 'add-link', '--dir', self.dest, '--key', 'demo']), code)
             self.assertNotIn(_ed2k(), out.getvalue())
         self.assertTrue(json.loads(out.getvalue())['reused'])
         self.a.allow_links = False
@@ -88,12 +90,13 @@ class DeliveryTests(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
+        self.addCleanup(publish_endpoint(self.state, server.server_port, dispatch=True))
         def invoke(*args):
             out = io.StringIO()
             data = _magnet().replace('&xl=1024', '').encode()
             with patch.object(cli.config, 'load', return_value=dict(port=server.server_port, token='local')), \
                     contextlib.redirect_stdout(out), patch('sys.stdin', io.TextIOWrapper(io.BytesIO(data))):
-                self.assertEqual(cli.main(list(args)), 0, out.getvalue())
+                self.assertEqual(cli.main(['--state', str(self.state), *args]), 0, out.getvalue())
             return json.loads(out.getvalue())
         rid = invoke('add-link', '--dir', self.dest, '--reserve-bytes', '4096', '--key', 'one')['request_id']
         self.a.deliver_link.side_effect = links.NotBound

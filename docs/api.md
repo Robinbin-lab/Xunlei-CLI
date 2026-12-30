@@ -8,8 +8,9 @@
 ## 1. Transport, Auth & Security / 传输、鉴权与安全
 
 - **Loopback only / 仅限回环：** Listens on `127.0.0.1:<port>` (default `18767`), with no proxy or redirects.
-- **Foreground & dispatch switch / 前台运行与派发开关：** `serve` runs in the foreground with dispatch **disabled by default** (`--enable-dispatch` must be passed explicitly to deliver queued items). No `LaunchAgent` or background service is registered.
+- **Service mode / 服务模式：** `serve` runs in the foreground, `service start` in the background. Both default to queue-only. Startup at login is optional and never enables delivery. See [deployment](deployment.md). 前后台均默认禁派发；登录启动仅收单，须另行配置。
 - **Bearer authentication / 令牌鉴权：** All endpoints **except** `GET /v1/health` require `Authorization: Bearer <token>`.
+- **CLI pairing / CLI 实例核对：** Before sending credentials, the Beta 3 CLI checks the held state lock, port, installation, version and run ID across connection setup. Use the same installation for client and server. Direct HTTP clients must verify the endpoint independently. CLI 在连接前后核对同一运行实例，不能用旧版服务或另一安装前缀；直接接入 HTTP 的客户端需自行确认服务身份。
 - **Do not log tokens / 严禁记录令牌：** The token is stored in `config.json` (`0600`) inside the state directory (`0700`, default `~/Library/Application Support/thunderctl-public`). Never log, echo, or persist the bearer token in agent transcripts or external outputs.
 - **Single controller / 单控制器约束：** Never run multiple controllers in parallel against the same state directory or Thunder instance.
 - **Temporary preference restoration / 临时偏好恢复：** Explicit delivery temporarily sets and restores saved Thunder preferences.
@@ -93,9 +94,9 @@ Receipts omit hashes, filenames and host paths. Same key + same bytes + same dir
 
 同键、同内容、同落点才复用，冲突返回 400。POST 需 JSON，最大 2 MiB；示例省略了部分 Base64。每项独占一个空子目录，绝对路径最多 245 个 UTF-8 字节。
 
-Default `serve` accepts durable requests but disables status and reconciliation (503). Enabling dispatch later processes the backlog. `unknown` blocks the queue. `confirmed` means correlated, not downloaded.
+Queue-only mode persists requests but disables live task status and reconciliation (503). Dispatching existing work requires `--accept-backlog` after review. `unknown` blocks the queue. `confirmed` means correlated, not downloaded.
 
-默认模式仍会持久收单，状态查询和对账返回 503；启用派发会处理此前积压的请求。`unknown` 阻塞后续派发，`confirmed` 不代表下载完成。
+默认模式仍会持久收单，迅雷任务状态查询和对账返回 503，本地回执仍可查。派发积压须复核并显式加 `--accept-backlog`。`unknown` 阻塞后续派发，`confirmed` 不代表下载完成。
 
 ### `GET /v1/requests/{id}`
 
@@ -154,7 +155,7 @@ Requires `Authorization: Bearer <token>`. Queries the integer `task_id` from the
    - `confirmed`: Correlated via a unique new `task_id` together with exact `btih` and `directory`.
    - `failed`: Validation or delivery failed deterministically.
 2. **Never auto-resend on exception or `unknown` / 异常与 `unknown` 禁止自动重发：**
-   - If `POST /v1/requests` fails with a transport error or timeout, **do not** generate a new `idempotency_key` and resend. Retry only with the same `idempotency_key` or query the known `request_id`.
+   - If `POST /v1/requests` fails with a transport error or timeout, **do not** resend. Use the known `request_id` or `POST /v1/lookup` with the original key once. A miss does not prove non-delivery.
    - If a receipt enters `unknown`, **never** re-enqueue or re-deliver automatically. Call `POST /v1/requests/{id}/reconcile` (or `thunderctl reconcile <ID>`) to read Thunder's snapshot and resolve correlation safely.
 3. **One operation per tick / 单步派发：** When `--enable-dispatch` is active, each queue tick executes at most one queued operation.
 4. **Admission / 入队：** A non-failed receipt claims its BTIH and directory, even after confirmation. A new key cannot override that claim (400). Only the account default state permits dispatch. 非失败请求独占哈希和目录，确认后仍然有效；更换键不能绕过限制。仅账户默认状态目录允许派发。
@@ -163,7 +164,7 @@ Requires `Authorization: Bearer <token>`. Queries the integer `task_id` from the
 
 ## 5. CLI Reference / CLI 命令参考
 
-Global options / 全局参数: `--state PATH`, `--version`, `--text` (before command / 放在命令前；默认 JSON)。
+Global options / 全局参数: `--state PATH`, `--version`, `--text` or `--zh` (before command / 放在命令前；默认 JSON)。Use `describe COMMAND` for the complete installed contract. 部署与配置只通过本地 CLI 管理，不提供 HTTP 管理接口。
 
 `thunderctl --text doctor` checks config and pinned roots without a write probe. `ok` means local setup only. Review all hints, `service_online` and `dispatch_enabled` (null if unverified). No task DB, preference access or automatic launch. Health is unauthenticated and does not prove service identity. `config` and `init` show private paths; do not paste them into tickets.
 
@@ -173,8 +174,14 @@ Global options / 全局参数: `--state PATH`, `--version`, `--text` (before com
 |---|---|
 | `init [--root PATH] [--port N]` | Prompt on TTY only; automation must supply `--root` / 交互输入已有绝对目录，非交互必填；不覆盖配置 |
 | `doctor` | Read-only diagnostics / 只读诊断 |
-| `config [--port N]` | Show roots and port; change port only while stopped / 查看根目录和端口；仅停服时允许改端口，不换卷、不改令牌 |
-| `serve [--enable-dispatch]` | Run foreground loopback server (dispatch off by default) / 启动前台回环服务（默认禁派发） |
+| `config [--check]` | Show roots and port or validate privately / 查看根目录和端口或检查目录可用性 |
+| `config --port N` / `--add-root PATH` / `--remove-root PATH` / `--rotate-token` | One setting per invocation, while stopped / 停服后每次改一项 |
+| `service status` / `service pending` | Local process and queue checks / 查看服务、积压和未确认请求；明细含本机路径 |
+| `service start` / `stop` / `restart` | Background worker; restart is queue-only / 后台启停，重启只收单 |
+| `service install` / `service uninstall` | Manage next-login startup, not the application / 仅管理下次登录启动 |
+| `serve` | Foreground. Like `service start`, requires explicit `--enable-dispatch` and, with queued work, `--accept-backlog` / 前台运行；派发积压须明确确认 |
+| `backup [--verify] DIR` | Save stopped state or verify a private snapshot / 停服备份或独立校验 |
+| `restore DIR --to PATH --port N` | Restore into a new isolated state with a fresh token / 新目录隔离恢复，不启服务 |
 | `health` | Query `GET /v1/health` / 查询服务健康状态 |
 | `add FILE --dir ABS --key KEY` | Submit local v1 `.torrent` (`<= 1 MiB`) / 提交本地 v1 种子 |
 | `request ID` | Query `GET /v1/requests/{id}` / 查询请求回执 |

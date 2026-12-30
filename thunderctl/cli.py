@@ -9,6 +9,7 @@ import json
 import os
 import re
 import signal
+import stat
 import sys
 import threading
 import time
@@ -16,7 +17,7 @@ import urllib.parse
 from contextvars import ContextVar
 from pathlib import Path
 
-from . import __version__, config, storage, torrent
+from . import __version__, config, service, storage, torrent
 
 SCHEMA_VERSION = 1
 LOOPBACK_HOST = "127.0.0.1"
@@ -74,19 +75,29 @@ def _request_json(
     path: str,
     *,
     token: str | None = None,
+    state: Path | None = None,
     body: dict | None = None,
     timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> tuple[int, dict]:
     headers: dict[str, str] = {"Accept": "application/json"}
     raw_body: bytes | None = None
-    if token is not None:
-        headers["Authorization"] = f"Bearer {token}"
     if body is not None:
         raw_body = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
 
     conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=timeout)
     try:
+        if token is not None:
+            if state is None:
+                raise service.ServiceError('service_mismatch')
+            # The port can be reused after a crash. Check the same live instance
+            # on both sides of connect, before sending any headers or payload.
+            run = service.endpoint_run(state, port)
+            conn.connect()
+            conn.auto_open = False
+            if service.endpoint_run(state, port) != run:
+                raise service.ServiceError('service_mismatch')
+            headers['Authorization'] = f'Bearer {token}'
         conn.request(method, path, body=raw_body, headers=headers)
         resp = conn.getresponse()
         raw_resp = resp.read(65537)
@@ -138,14 +149,23 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _show_config(args: argparse.Namespace) -> int:
-    if args.command == 'config' and args.port is not None:
-        config.load(args.state)
-        fd = _acquire_instance_lock(args.state.expanduser())
-        try:
-            config.set_port(args.state, args.port)
-        finally:
-            _release_instance_lock(fd)
-    loaded = config.load(args.state)
+    state = args.state.expanduser()
+    loaded = config.load(state)
+    if args.command == 'config':
+        if args.check:
+            ready = storage.roots_ready(loaded['roots'])
+            _emit(dict(ok=ready, schema_version=1, port=loaded['port'], root_count=len(loaded['roots']),
+                       roots_ready=ready, hints=[] if ready else ['Check the original mount, permissions and native helpers.']))
+            return 0 if ready else 1
+        if args.port is not None or args.add_root is not None or args.remove_root is not None or args.rotate_token:
+            with service.guard(state):
+                fd = _acquire_instance_lock(state)
+                try:
+                    config.update(state, port=args.port, add_root=args.add_root,
+                                  remove_root=args.remove_root, rotate_token=args.rotate_token)
+                    loaded = config.load(state)
+                finally:
+                    _release_instance_lock(fd)
     _emit(
         {
             "ok": True,
@@ -168,19 +188,11 @@ def _compat(args: argparse.Namespace) -> int:
 
 def _doctor(args: argparse.Namespace) -> int:
     from .adapter import Thunder
-    import subprocess
 
     state = args.state.expanduser()
     cfg = config.load(state)
     checks = Thunder(state=state).diagnostics()
-    checks['roots_ready'] = True
-    for root in cfg['roots']:
-        try:
-            if (storage.pin_root(root['path'], probe=storage.volume) != root or
-                    not os.access(root['path'], os.W_OK | os.X_OK)):
-                checks['roots_ready'] = False
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-            checks['roots_ready'] = False
+    checks['roots_ready'] = storage.roots_ready(cfg['roots'])
     dispatch = None
     try:
         status, health = _request_json(cfg['port'], 'GET', '/v1/health', timeout=2)
@@ -261,6 +273,7 @@ def _track(args: argparse.Namespace) -> int:
             else:
                 method, path, body = 'GET', '/v1/requests/' + rid, None
             status, data = _request_json(cfg['port'], method, path, token=cfg['token'], body=body,
+                                         state=args.state.expanduser(),
                                          timeout=min(left, HTTP_TIMEOUT_SECONDS))
             if status != 200:
                 raise CliError({404: 'not_found', 401: 'unauthorized'}.get(status, 'lookup_failed'))
@@ -273,7 +286,7 @@ def _track(args: argparse.Namespace) -> int:
                 _emit(dict(out, error=state, hint='Stop. Never resend automatically.'))
                 return 4
             time.sleep(max(0, min(1, deadline - time.monotonic())))
-    except (CliError, KeyboardInterrupt) as exc:
+    except (CliError, service.ServiceError, KeyboardInterrupt) as exc:
         interrupted = isinstance(exc, KeyboardInterrupt)
         _emit(dict(out, error='interrupted' if interrupted else str(exc),
                    hint='Check the original receipt. No match does not prove non-delivery. Do not resend.'))
@@ -314,15 +327,19 @@ def _client(args: argparse.Namespace) -> int:
             path += "/reconcile"
             body = {}
     method = "GET" if body is None else "POST"
-    return _handle_api_response(*_request_json(cfg["port"], method, path, token=token, body=body))
+    return _handle_api_response(*_request_json(cfg["port"], method, path, token=token, body=body,
+                                                state=args.state.expanduser()))
 
 
 def _acquire_instance_lock(state: Path) -> int:
     lock_path = state / "serve.lock"
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
+            raise CliError('unsafe service lock')
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.fchmod(fd, 0o600)
         os.ftruncate(fd, 0)
         os.write(fd, f"{os.getpid()}\n".encode("ascii"))
     except BlockingIOError as exc:
@@ -356,9 +373,10 @@ def _maintenance(args: argparse.Namespace) -> int:
 
     state = Path(args.state).expanduser()
     _require_account_state(state)
-    cfg = config.load(state)
+    config.load(state)
     fd = _acquire_instance_lock(state)
     try:
+        cfg = config.load(state)
         adapter = Thunder(state=state)
         if args.command == "recover":
             result = {"recovery": adapter.recover(apply=args.apply)}
@@ -373,23 +391,78 @@ def _maintenance(args: argparse.Namespace) -> int:
         _release_instance_lock(fd)
 
 
+def _backup(args: argparse.Namespace) -> int:
+    from . import backup
+    target = args.destination.expanduser()
+    if args.verify:
+        result = backup.verify(target)
+    else:
+        state = args.state.expanduser()
+        config.load(state)
+        with service.guard(state):
+            fd = _acquire_instance_lock(state)
+            try:
+                result = backup.create(state, target)
+            finally:
+                _release_instance_lock(fd)
+    _emit(dict(schema_version=1, ok=True, files=result['files'], bytes=result['bytes']))
+    return 0
+
+
+def _restore(args: argparse.Namespace) -> int:
+    from . import backup
+    result = backup.restore(args.snapshot.expanduser(), args.to.expanduser(), args.port)
+    _emit(dict(schema_version=1, ok=True, **result))
+    return 0
+
+
+def _validate_worker(args: argparse.Namespace) -> None:
+    if args.enable_links and not args.enable_dispatch:
+        raise CliError('--enable-links requires --enable-dispatch')
+    if args.accept_backlog and not args.enable_dispatch:
+        raise CliError('invalid_arguments')
+    if args.enable_dispatch:
+        _require_account_state(args.state.expanduser())
+
+
+def _service(args: argparse.Namespace) -> int:
+    state = args.state.expanduser()
+    if args.action != 'start' and (args.enable_links or args.enable_dispatch or args.accept_backlog):
+        raise CliError('invalid_arguments')
+    if args.action in ('install', 'uninstall'):
+        _require_account_state(state)
+    _validate_worker(args)
+    if args.action in ('status', 'pending'):
+        result = service.manage(state, args)
+    else:
+        config.load(state)
+        with service.guard(service.BASE, shared=True), service.guard(state):
+            result = service.manage(state, args)
+    _emit(dict(ok=True, schema_version=1, **result))
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
+    with service.guard(service.BASE, shared=True):
+        return _run_server(args)
+
+
+def _run_server(args: argparse.Namespace) -> int:
     from . import api, queue
 
     state = Path(args.state).expanduser()
     config.load(state)  # validate before creating the lock file
     dispatch = bool(args.enable_dispatch)
-    if args.enable_links and not dispatch:
-        raise CliError('--enable-links requires --enable-dispatch')
-
-    if dispatch:
-        _require_account_state(state)
+    _validate_worker(args)
     lock_fd = _acquire_instance_lock(state)
     stop_event = threading.Event()
+    marker = None
     previous_handlers: dict[int, object] = {}
 
     try:
         cfg = config.load(state)  # a port change may have won the lock
+        if args.managed or dispatch:
+            service.preflight(state, cfg, args)
         if dispatch:
             from .adapter import Thunder
 
@@ -400,14 +473,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             adapter = None
 
         q = queue.Queue(state, cfg["roots"], capacity_snapshot=adapter.snapshot if adapter else None)
-        server = api.make_server(
-            state,
-            q,
-            adapter,
-            cfg["token"],
-            cfg["port"],
-            dispatch=dispatch,
-        )
+        try:
+            server = api.make_server(state, q, adapter, cfg['token'], cfg['port'], dispatch=dispatch)
+        except OSError as exc:
+            raise service.ServiceError('port_unavailable') from exc
 
         if threading.current_thread() is threading.main_thread():
             def _handle_signal(_signum, _frame):
@@ -432,6 +501,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         http_thread.start()
 
         try:
+            marker = service.publish(lock_fd, state, cfg['port'], args)
             _emit(
                 {
                     "ok": True,
@@ -442,6 +512,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 }
             )
             while not stop_event.is_set():
+                if marker is not None and os.path.lexists(marker):
+                    break
                 if dispatch:
                     try:
                         q.tick(adapter, dispatch=True)
@@ -450,8 +522,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 stop_event.wait(WORKER_POLL_SECONDS)
         finally:
             server.shutdown()
-            server.server_close()
-            http_thread.join(timeout=5.0)
+            try:
+                os.ftruncate(lock_fd, 0)  # Withdraw readiness before giving up the port.
+            finally:
+                server.server_close()
+                http_thread.join(timeout=5.0)
 
         if server_error is not None:
             raise CliError(f"http server failed: {server_error}") from server_error
@@ -459,7 +534,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     finally:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
-        _release_instance_lock(lock_fd)
+        try:
+            if marker is not None:
+                marker.unlink(missing_ok=True)
+        finally:
+            _release_instance_lock(lock_fd)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -490,19 +569,37 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--port", type=int, default=config.DEFAULT_PORT, help="loopback HTTP port")
     p_init.set_defaults(handler=_cmd_init)
 
-    cfg = subparsers.add_parser('config', parents=[state_parent], help='show roots and port, never credentials')
-    cfg.add_argument('--port', type=int, help='change port while stopped')
+    cfg = subparsers.add_parser('config', parents=[state_parent], help='show roots and port or change one setting while stopped')
+    setting = cfg.add_mutually_exclusive_group()
+    setting.add_argument('--check', action='store_true', help='validate pinned roots without printing paths or contacting Thunder')
+    setting.add_argument('--port', type=int, help='change loopback port')
+    setting.add_argument('--add-root', metavar='PATH', help='pin another existing, separate root')
+    setting.add_argument('--remove-root', metavar='PATH', help='unpin an unused root; never removes files')
+    setting.add_argument('--rotate-token', action='store_true', help='invalidate the old bearer token; never print either token')
     cfg.set_defaults(handler=_show_config)
+    snapshot = subparsers.add_parser('backup', parents=[state_parent], help='save stopped private state or verify a backup')
+    snapshot.add_argument('destination', type=Path, help='absolute private snapshot directory outside downloads and state')
+    snapshot.add_argument('--verify', action='store_true', help='verify only, without restoring or reading active state')
+    snapshot.set_defaults(handler=_backup)
+    restore = subparsers.add_parser('restore', help='verify then recover to a new isolated state; never start a service')
+    restore.add_argument('snapshot', type=Path, help='absolute path to a trusted private backup')
+    restore.add_argument('--to', type=Path, required=True, help='new non-default state directory')
+    restore.add_argument('--port', type=int, required=True, help='choose a different unused loopback port')
+    restore.set_defaults(handler=_restore)
     doctor = subparsers.add_parser('doctor', parents=[state_parent], help='check local setup and report service separately')
     doctor.set_defaults(handler=_doctor)
 
-    p_serve = subparsers.add_parser("serve", parents=[state_parent], help="run foreground HTTP service")
-    p_serve.add_argument(
-        "--enable-dispatch",
-        action="store_true",
-        help="enable adapter dispatch (disabled by default)",
-    )
-    p_serve.add_argument('--enable-links', action='store_true', help='also permit experimental AX link dispatch')
+    worker = argparse.ArgumentParser(add_help=False)
+    worker.add_argument('--enable-dispatch', action='store_true', help='opt in to delivery for this run only')
+    worker.add_argument('--enable-links', action='store_true', help='also permit experimental AX link dispatch')
+    worker.add_argument('--accept-backlog', action='store_true', help='permit reviewed queued work on dispatch start')
+    svc = subparsers.add_parser('service', parents=[state_parent, worker],
+                                help='manage background workers and optional queue-only login startup')
+    svc.add_argument('action', choices=service.ACTIONS,
+                     help='only start accepts delivery flags; install/uninstall manage next login, not this session')
+    svc.set_defaults(handler=_service)
+    p_serve = subparsers.add_parser('serve', parents=[state_parent, worker], help='run foreground HTTP service')
+    p_serve.add_argument('--managed', action='store_true', help='participate in cooperative service stop (used by service start)')
     p_serve.set_defaults(handler=_cmd_serve)
 
     p_health = subparsers.add_parser("health", parents=[state_parent], help="check service health")
@@ -569,9 +666,15 @@ def main(argv: list[str] | None = None) -> int:
         _text.set('zh' if args.zh else args.text)
         return args.handler(args)
     except Exception as exc:
-        error = str(exc) if isinstance(exc, (CliError, config.ConfigError, torrent.MetadataError)) else "operation_failed"
+        error = str(exc) if isinstance(exc, (CliError, config.ConfigError, service.ServiceError, torrent.MetadataError)) else "operation_failed"
         hint = 'Check permissions, native helpers and configuration with thunderctl doctor.'
-        if isinstance(exc, config.ConfigError):
+        if isinstance(exc, service.ServiceError):
+            hint = service.HINTS.get(error, 'Check service status and configuration. Do not repeat an unconfirmed start.')
+        elif args.command == 'restore':
+            hint = 'Verify the snapshot. Choose a new non-default state directory and another port.'
+        elif args.command == 'backup':
+            hint = 'Check private paths and integrity. Creating a backup requires a stopped service and a new directory.'
+        elif isinstance(exc, config.ConfigError):
             hint = 'Check --state and private permissions. For new state use init --root PATH.'
         elif isinstance(exc, storage.StorageError):
             error = 'invalid_root'

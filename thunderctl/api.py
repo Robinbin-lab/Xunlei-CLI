@@ -41,7 +41,9 @@ def _decode_strict_b64(text: str) -> bytes:
 
 
 class _APIServer(ThreadingHTTPServer):
-    allow_reuse_address = daemon_threads = True
+    allow_reuse_address = True
+    # Drain accepted requests before releasing the state lock for maintenance.
+    daemon_threads = False
 
     def __init__(self, addr: tuple[str, int], handler: type[BaseHTTPRequestHandler], *,
                  state: Path, queue: Any, adapter: Any, token: str, dispatch: bool, timeout: float) -> None:

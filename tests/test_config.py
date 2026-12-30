@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from thunderctl import config
+from worker_fixture import publish_endpoint
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -318,6 +319,14 @@ class CliSubprocessLoopbackTests(unittest.TestCase):
                     {"ok": True, "schema_version": 1, "dispatch_enabled": False},
                 )
 
+                # A health response alone is never grounds for sending a token.
+                blocked = self._run_cli('--state', str(state), 'add', str(torrent_path),
+                                        '--dir', str(root / 'task1'), '--key', 'k1')
+                self.assertEqual(blocked.returncode, 1)
+                self.assertEqual(json.loads(blocked.stdout)['error'], 'service_mismatch')
+                self.assertNotIn(cfg['token'], blocked.stdout + blocked.stderr)
+                self.assertEqual(recorded, [('GET', '/v1/health', None, None)])
+                self.addCleanup(publish_endpoint(state, port))
                 add = self._run_cli(
                     "--state",
                     str(state),

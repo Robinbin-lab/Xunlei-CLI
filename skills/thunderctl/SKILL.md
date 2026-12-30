@@ -11,7 +11,7 @@ Unofficial local controller for a running, unlocked Thunder `5.80.8` (build `666
 
 ## Mandatory Safety Rules
 
-1. **Never auto-enable dispatch:** Do not pass `--enable-dispatch` to `thunderctl serve` unless the user explicitly instructs you to enable dispatch. Default `serve` keeps `dispatch_enabled: false`. Only the account default state (`~/Library/Application Support/thunderctl-public`) permits dispatch.
+1. **Never auto-enable dispatch:** `serve` and `service start` are queue-only by default. Only the account default state permits explicit delivery. Never add `--accept-backlog` without private review and separate approval of every queued request. Service changes, login startup, backup, restore and token rotation need explicit permission.
 2. **Never enqueue without explicit authorization:** Only run `thunderctl add` or `POST /v1/requests` when the user explicitly authorizes enqueueing that specific `.torrent` into a specific dedicated empty directory under a pinned root (absolute path `<= 245` UTF-8 bytes).
 3. **Never leak credentials:** The API bearer token resides in `config.json` (`0600`) inside the `0700` state directory. Never print, echo, log, commit, or paste the token into agent output or transcripts.
 4. **Never blindly retry:** Every enqueue requires a stable `idempotency_key`. On any transport error, timeout, or `unknown` receipt state, **never** generate a new `idempotency_key` and **never** re-enqueue. Query `request` or run one `reconcile` (updates the local receipt only).
@@ -23,7 +23,7 @@ Disabled dispatch still persists requests. Stop unless explicitly authorized to 
 ## Standard Workflow
 
 1. **Local preflight:** Run `thunderctl doctor` to verify local state configuration and pinned roots.
-2. **Service & dispatch check:** Run `thunderctl health` to confirm loopback server liveness and check `dispatch_enabled`.
+2. **Service & dispatch check:** Use the same CLI installation and state as the server. Require `running`, `same_installation` and `same_port` from `thunderctl service status`, then run `thunderctl health` to confirm liveness and check `dispatch_enabled`. Stop on any mismatch.
 3. **Torrent validation:** Run `thunderctl inspect ./synthetic-example.torrent` to verify BitTorrent v1 format, `<= 1 MiB` size, `btih`, and `total_size`.
 4. **Authorized enqueue only:** With explicit user approval for file, target directory, and idempotency key, run `thunderctl add` (or `POST /v1/requests`).
 5. **Track safely:** Use `thunderctl request <ID>` for one check or `thunderctl wait <ID> --timeout 30` for bounded observation of queued work. Only wait exit 0 means confirmed with a task ID, not download completion. Stop on timeout or failure. On `unknown`, reconcile at most once if available; never loop or resend. If the response was lost, `thunderctl lookup --key ORIGINAL_KEY` can recover the original receipt once. A hit is not a new task. Stop if missing or conflicting. Never count `demo` simulations as real tasks.
@@ -37,7 +37,8 @@ By default all commands except `--help` and `--version` emit JSON on stdout (`"s
 # 1. Local config and pinned root; review other fields separately
 thunderctl doctor
 
-# 2. Loopback server liveness and dispatch_enabled check
+# 2. Check instance pairing, liveness and dispatch_enabled
+thunderctl service status
 thunderctl health
 
 # 3. Validate a local BitTorrent v1 file (<= 1 MiB)

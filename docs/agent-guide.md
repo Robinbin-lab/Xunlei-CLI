@@ -1,6 +1,6 @@
 # Agent Integration Guide / Agent 接入指南
 
-Default `serve` persists requests even with dispatch off. Enabling it later processes the backlog. Stop if disabled unless explicitly authorized to queue only. 默认仍持久入队，开启派发会处理积压；禁派发时除非明确要求只排队，否则停止。
+Queue-only mode still saves requests. Stop unless explicitly authorized to queue only. Processing a backlog requires separate approval. 默认仍持久入队；禁派发时除非明确要求只排队，否则停止。积压请求需另行确认后才能派发。
 
 > **Target / 支持目标:** Running, unlocked Thunder `5.80.8` (build `66675`) on macOS (full acceptance pending).
 > **Optional Skill / 可选技能:** [`skills/thunderctl/SKILL.md`](../skills/thunderctl/SKILL.md)
@@ -30,8 +30,8 @@ All agents integrating `thunderctl` MUST obey four non-negotiable rules:
 
 所有接入 `thunderctl` 的 Agent 都必须遵守以下四条硬性红线：
 
-1. **No automatic dispatch / 禁止自动启用派发：** Never start `thunderctl serve --enable-dispatch` unless explicitly instructed by the user. Default `serve` keeps `dispatch_enabled: false`. Only the default account state (`~/Library/Application Support/thunderctl-public`) permits dispatch.
-   未经用户明确要求，严禁运行 `thunderctl serve --enable-dispatch`。默认 `serve` 保持 `dispatch_enabled: false`。仅默认账户状态目录允许派发。
+1. **No automatic dispatch / 禁止自动启用派发：** Never add `--enable-dispatch` to `serve` or `service start` automatically. Only the default account state permits dispatch. Review `service pending` privately and require explicit approval for **every** queued item before `--accept-backlog`. Keep service changes, login setup, snapshots and credential rotation behind separate approval.
+   前后台均不可擅自开启派发，仅账户默认状态可派发。积压须逐项核对并获得全部授权；不可自动添加 `--accept-backlog`。服务变更、登录启动、备份恢复和令牌轮换均须单独授权。
 2. **No unauthorized enqueueing / 禁止未授权入队：** Never invoke `thunderctl add` or `POST /v1/requests` on your own initiative. Every enqueue requires explicit user authorization specifying the `.torrent` file, a dedicated empty directory under a pinned root (absolute path `<= 245` UTF-8 bytes), and an `idempotency_key`.
    禁止擅自调用 `thunderctl add` 或 `POST /v1/requests`。每次入队都必须有用户对具体 `.torrent` 文件、固定根目录下的独占空目录（绝对路径不超过 245 UTF-8 字节）及幂等键的明确授权。
 3. **No credential leakage / 禁止凭据泄露：** `config.json` (`0600`) inside the state directory (`0700`) stores the API bearer token. Agents must never echo, log, commit, summarize, or print the token in transcripts or replies.
@@ -44,10 +44,10 @@ All agents integrating `thunderctl` MUST obey four non-negotiable rules:
 ## 2. `doctor` vs. `health` / 本地自检与服务探活
 
 - `thunderctl doctor` performs **local-only** configuration and root validation (`config.load` and `roots_ready`), alongside separate diagnostic fields (`service_online`, `dispatch_enabled`, `hints`, etc.). Its default JSON `"ok": true` means **only** that local configuration and pinned roots are normal. It does **not** mean `serve` is running or dispatch is enabled.
-- Always run `thunderctl health` (or `GET /v1/health`) to verify that the loopback HTTP server is reachable and to inspect `dispatch_enabled`.
+- Use the same installation for client and server. Check `thunderctl service status` for a running instance with matching port and installation, then `thunderctl health` for reachability and `dispatch_enabled`. Health alone is not proof of identity.
 
 - `thunderctl doctor` 的默认 JSON 返回 `"ok": true` **仅代表**本地配置和固定根目录正常（`config.load` 与 `roots_ready` 通过），**不代表**服务已启动或派发已就绪（其余诊断字段如 `service_online`、`dispatch_enabled` 等独立报告）。
-- 仍须运行 `thunderctl health`（或请求 `GET /v1/health`）确认回环服务存活状态及 `dispatch_enabled` 开关。
+- 使用同一安装的 CLI，先用 `thunderctl service status` 核对运行实例、安装位置与端口，再用 `thunderctl health` 确认存活状态及 `dispatch_enabled` 开关。健康接口不证明服务身份。
 
 ---
 

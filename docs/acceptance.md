@@ -44,7 +44,7 @@ Stop testing immediately (`Ctrl+C` on `serve`) and **do not** re-enable dispatch
 - [ ] **Step 1 — Offline Tests, Build & Install / 离线测试、编译与安装**
   1. Run offline suite: `python3 -B -m unittest discover -s tests` (all offline tests must pass without Thunder).
   2. Build and install: `make build && make install PREFIX=<PREFIX>`.
-   3. Confirm `<PREFIX>/bin/thunderctl --version` matches the candidate version in the [release notes](release-notes.md).
+  3. Run `make verify-install PREFIX=<PREFIX>` and confirm `<PREFIX>/bin/thunderctl --version` matches the [release notes](release-notes.md).
 
 - [ ] **Step 2 — Pre-Check Preferences & Initialize Isolated State / 记录基线偏好并初始化隔离状态**
   1. Record baseline Thunder preferences (for recovery check later) using `.build/thunder-prefs-helper read` (or `<PREFIX>/libexec/thunderctl/thunder-prefs-helper read`).
@@ -62,7 +62,7 @@ Stop testing immediately (`Ctrl+C` on `serve`) and **do not** re-enable dispatch
   6. Confirm `thunderctl --state <STATE> status 1` and `thunderctl --state <STATE> reconcile <REQ_ID>` fail with `503` / disabled while dispatch is off.
 
 - [ ] **Step 4 — Explicit Dispatch & Correlation / 显式派发与任务关联**
-  1. Stop `serve` with `Ctrl+C`, then start with dispatch enabled: `thunderctl --state <STATE> serve --enable-dispatch`.
+  1. Stop `serve` with `Ctrl+C`. Inspect `thunderctl --state <STATE> service pending` privately. Only if the one expected queued sample is explicitly authorized, run `thunderctl --state <STATE> serve --enable-dispatch --accept-backlog`.
   2. Verify `health` reports `"dispatch_enabled": true`.
   3. After the delivery window, check `thunderctl --state <STATE> request <REQ_ID>` once. Expect `"confirmed"` with an integer `task_id`.
   4. Verify `thunderctl --state <STATE> status <TASK_ID>` returns `"ok": true` and integer `raw_state`.
@@ -80,7 +80,9 @@ Stop testing immediately (`Ctrl+C` on `serve`) and **do not** re-enable dispatch
   1. Stop `serve` cleanly (`Ctrl+C`) and verify `<STATE>/adapter-recovery.json` does **not** exist.
   2. Re-run `thunder-prefs-helper read` and verify `silentCreatingBTTask` and `LastSavePath` match the Step 2 baseline.
   3. **If `adapter-recovery.json` ever remains:** Keep dispatch stopped, inspect its `original` and `expected` fields manually, restore **only** keys whose current value still matches `expected`, and never overwrite external changes or discard unresolved evidence.
-  4. Run `make uninstall PREFIX=<PREFIX>` and confirm managed binaries/modules are removed while `<STATE>` remains intact.
+  4. Separately verify `service start`, `service restart` (both queue-only), `service status`, `health` and `service stop`. Back up and verify the stopped state. Restore into a new non-default state on another port and compare receipts without starting delivery.
+  5. Only with explicit login-test permission, run `service install`, log in again and verify `dispatch_enabled: false`. Stop it, run `service uninstall` and confirm no startup at the next login. Do not record this as passed if skipped.
+  6. Run `make uninstall PREFIX=<PREFIX>` and confirm managed binaries/modules are removed while `<STATE>` remains intact.
 
 ---
 

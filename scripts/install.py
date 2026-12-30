@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import secrets
 import shlex
 import stat
@@ -219,7 +222,51 @@ def _write_atomic(target: Path, data: bytes, mode: int) -> None:
         raise
 
 
-def install(
+@contextlib.contextmanager
+def _maintenance(prefix: Path):
+    """Match the shared installation lock held by all servers, even custom states."""
+    _check_dir_chain(prefix, MANAGED_DIRS)
+    base = prefix / 'libexec/thunderctl'
+    if not base.exists():
+        yield
+        return
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise InstallError('installation busy; stop all servers using this prefix first') from exc
+        yield
+    finally:
+        os.close(fd)
+
+
+def verify(prefix: Path) -> dict[str, object]:
+    """Check the installed files against their local inventory, not publisher identity."""
+    prefix = _normalize_path(prefix)
+    _check_dir_chain(prefix, MANAGED_DIRS)
+    base = prefix / 'libexec/thunderctl'
+    files = _load_manifest(base / MANIFEST_NAME)
+    required = {'bin/thunderctl', *(f'libexec/thunderctl/{name}' for name in HELPERS),
+                *(f'libexec/thunderctl/thunderctl/{mod}.py' for mod in ('__init__', '__main__', 'cli'))}
+    if not files or not required.issubset(files):
+        raise InstallError('missing or incomplete installation')
+    for rel, expected in files.items():
+        try:
+            data, mode = _read_regular_file(prefix / rel)
+        except OSError as exc:
+            raise InstallError('missing installed file') from exc
+        if _sha256_bytes(data) != expected or mode != (0o644 if rel.endswith('.py') else 0o755):
+            raise InstallError('installed file content or permissions differ')
+    return {'ok': True, 'action': 'verify', 'checked': len(files)}
+
+
+def install(repo: Path, prefix: Path, python_exe: Optional[str] = None) -> dict[str, object]:
+    with _maintenance(_normalize_path(prefix)):
+        return _install(repo, prefix, python_exe)
+
+
+def _install(
     repo: Path, prefix: Path, python_exe: Optional[str] = None
 ) -> dict[str, object]:
     repo = _normalize_path(repo)
@@ -353,7 +400,22 @@ def install(
 
 def uninstall(prefix: Path) -> dict[str, object]:
     prefix = _normalize_path(prefix)
-    _check_dir_chain(prefix, MANAGED_DIRS)
+    with _maintenance(prefix):
+        login = Path.home() / 'Library/LaunchAgents/local.thunderctl.public.plist'
+        if os.path.lexists(login):
+            try:
+                payload = plistlib.loads(_read_regular_file(login)[0])
+                launcher = payload['ProgramArguments'][0]
+                if not isinstance(launcher, str):
+                    raise ValueError
+            except (KeyError, IndexError, OSError, TypeError, ValueError, plistlib.InvalidFileException) as exc:
+                raise InstallError('review conflicting login item before uninstall') from exc
+            if Path(launcher).resolve() == (prefix / 'bin/thunderctl').resolve():
+                raise InstallError('run thunderctl service uninstall before removing this installation')
+        return _uninstall(prefix)
+
+
+def _uninstall(prefix: Path) -> dict[str, object]:
 
     manifest_path = prefix / "libexec" / "thunderctl" / MANIFEST_NAME
     manifest = _load_manifest(manifest_path)
@@ -420,15 +482,19 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     uninstall_parser = subparsers.add_parser("uninstall", help="Uninstall from prefix")
     uninstall_parser.add_argument("--prefix", type=Path, default=default_prefix())
+    verify_parser = subparsers.add_parser('verify', help='Verify the installed manifest and file modes')
+    verify_parser.add_argument('--prefix', type=Path, default=default_prefix())
 
     args = parser.parse_args(argv)
     try:
         if args.command == "install":
             result = install(args.repo, args.prefix)
+        elif args.command == 'verify':
+            result = verify(args.prefix)
         else:
             result = uninstall(args.prefix)
-    except InstallError as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+    except (InstallError, OSError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc) if isinstance(exc, InstallError) else 'prefix access failed'}), file=sys.stderr)
         return 1
 
     print(json.dumps(result))

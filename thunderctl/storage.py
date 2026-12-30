@@ -5,6 +5,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 
 def helper(name):
     base = pathlib.Path(__file__).resolve().parent.parent
@@ -45,9 +46,23 @@ def pin_root(value, probe=volume):
     if not root.is_dir():
         raise StorageError('download root must already exist; never create a missing mount')
     v = probe(root)
-    if not v.get('uuid') or v.get('read_only') or not pathlib.Path(v['mount_path']).is_dir():
+    if (not v.get('uuid') or v.get('read_only') or not pathlib.Path(v['mount_path']).is_dir()
+            or not os.access(root, os.W_OK | os.X_OK)):
         raise StorageError('writable volume with stable UUID required')
     return {'path': str(root), 'volume_uuid': v['uuid'], 'mount_path': v['mount_path']}
+
+
+def paths_overlap(a, b):
+    """Conservative on case-insensitive and normalization-insensitive volumes."""
+    pa, pb = (pathlib.Path(unicodedata.normalize('NFC', str(x)).casefold()) for x in (a, b))
+    return pa == pb or pa in pb.parents or pb in pa.parents
+
+
+def roots_ready(roots):
+    try:
+        return all(pin_root(r['path'], probe=volume) == r for r in roots)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return False
 
 
 def destination_root(destination, roots):

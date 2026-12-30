@@ -19,5 +19,5 @@
 
 ## Scope Notes / 安全边界说明
 
-- `serve` binds `127.0.0.1` in the foreground with dispatch off by default and requires bearer tokens on non-health routes. Keep state directories private (`0700` / `0600`) and outside download roots.
-- `serve` 默认仅在前台监听 `127.0.0.1` 且关闭派发，除健康检查外均需 Bearer 令牌；状态目录（`0700`/`0600`）须私密存放并置于下载目录之外。
+- `serve` and `service start` bind `127.0.0.1` with dispatch off by default and require bearer tokens on non-health routes. Keep state and backups private (`0700` / `0600`) outside download roots. Snapshots contain credentials and request data; checksums are not encryption or authentication. Review `service pending` locally, never in public logs.
+- 前后台服务仅监听 `127.0.0.1`，默认关闭派发，除健康检查外均需 Bearer 令牌。状态与备份（`0700`/`0600`）放在下载根目录之外。快照含凭据和请求数据，校验和不提供加密或身份认证。积压详情只在本机核对。

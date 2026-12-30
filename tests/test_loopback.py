@@ -22,6 +22,7 @@ from thunderctl.api import make_server
 from thunderctl.config import initialize, load
 from thunderctl.queue import Queue
 from thunderctl.torrent import inspect as inspect_torrent
+from worker_fixture import publish_endpoint
 
 
 def _bencode(value: Any) -> bytes:
@@ -186,6 +187,7 @@ class LoopbackIntegrationTest(unittest.TestCase):
         server = make_server(state_dir, queue, adapter, token, 0, dispatch=True)
         port = int(server.server_address[1])
         _update_config_port(state_dir, port)
+        server.release_endpoint = publish_endpoint(state_dir, port, dispatch=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         return server, thread, queue, port
@@ -193,6 +195,7 @@ class LoopbackIntegrationTest(unittest.TestCase):
     def _stop_server(self, server: Any, thread: threading.Thread) -> None:
         server.shutdown()
         server.server_close()
+        server.release_endpoint()
         thread.join(timeout=5)
 
     def _run_cli(

@@ -14,6 +14,11 @@ _REDACT_RULES = (
     (re.compile(r'(?i)\b(token|password|passwd|secret|passkey|cookie|api[_-]?key|access_key)\s*[:=]\s*[^\s,;\'"&]+'), r'\1=[已隐藏]'),
 )
 _FIELDS = {
+    'pending': '待核对请求',
+    'running': '服务运行中', 'managed': '允许后台管理', 'same_installation': '安装位置匹配', 'same_port': '端口匹配',
+    'root_count': '下载根目录数', 'login': '登录启动配置', 'queue_counts': '本地回执计数', 'recovery_pending': '存在待恢复记录',
+    'links_enabled': '允许直链派发', 'queued': '排队', 'unknown': '结果不明', 'failed': '失败', 'confirmed': '已确认',
+    'queued_links': '其中排队的直链', 'bytes': '备份字节数', 'total_size': '总大小（字节）',
     'simulation': '离线模拟', 'states': '状态变化', 'simulated_tasks': '模拟任务数',
     'required_version': '要求的迅雷版本', 'required_build': '要求的构建号', 'blockers': '未通过项',
     'port': '端口', 'roots': '下载根目录', 'path': '路径', 'volume_uuid': '卷 UUID', 'mount_path': '挂载点', 'roots_ready': '根目录就绪',
@@ -27,11 +32,26 @@ _FIELDS = {
     'mode': '模式', 'demo': '离线演练', 'idempotency_key': '幂等键',
 }
 _STATES = {
+    'installed': '已设置（仅收单）', 'not_installed': '未设置', 'unavailable': '此配置不可用',
     'queued': '排队中', 'confirmed': '已确认', 'failed': '已失败', 'unknown': '状态不明', 'pending': '待处理',
     'downloading': '下载中', 'paused': '已暂停', 'completed': '已完成', 'listening': '监听中',
     'none': '无待恢复项', 'clean': '无待恢复项', 'restored': '已恢复', 'applied': '已恢复', 'conflict': '存在冲突',
 }
 _HINTS = {
+    'Verify the snapshot. Choose a new non-default state directory and another port.': '请核验备份，指定全新的非默认状态目录，另选一个空闲端口。',
+    'Check service status. Stop the matching server and wait for maintenance to finish.': '请用 service status 核对状态，先停对应服务并等待维护结束。',
+    'Use the installed executable from a trusted prefix; check its install manifest.': '请使用已安装的命令，并核实安装清单。',
+    'Review the existing login file privately. It was not replaced or removed.': '现有登录项与当前安装不符，未修改。请在本机核对来源。',
+    'Stop a foreground server in its terminal or use the matching installed executable.': '请在原终端停前台服务，或用相同安装位置的命令停后台服务。',
+    'Check the port, config --check and service status. Use compat before real dispatch.': '请检查端口，运行 config --check 和 service status。真实派发前先运行 compat。',
+    'Check service status. A worker may still start; do not retry or submit.': '启动结果未确认，服务仍可能启动。用 service status 核对，勿重复启动或提交。',
+    'Stopping after the current operation. Check service status before making changes.': '正在等待当前操作结束；请用 service status 核实停服后再变更。',
+    'Stop and review recovery and unknown receipts before enabling delivery.': '开启派发前先停服，核查待恢复记录和未确认回执。',
+    'Queued links require a separate review. Never enable links automatically.': '队列中有直链，须单独复核授权，不要自动开启直链派发。',
+    'Review all queued receipts before explicitly accepting the backlog for this start.': '本次启动前须逐项复核积压请求，仅在全部获准后显式接受。',
+    'Choose an unused loopback port while stopped. Do not stop an unrelated service.': '请停服后改用空闲端口，不要停止其他程序。',
+    'Check service status, installation, state and port. No credentials sent. Do not resubmit.': '请用 service status 核对安装位置、状态目录与端口。本次未发送凭据，不要重复提交。',
+    'Check private paths and integrity. Creating a backup requires a stopped service and a new directory.': '请核对备份路径、私密权限和完整性。创建备份须先停服，目标必须是新目录。',
     'Check thunderctl --help or thunderctl COMMAND --help.': '参数无效：请运行 thunderctl --help 或 thunderctl <命令> --help 核对用法。',
     'Check input, dedicated directory, capacity and prior receipts.': '请求被拒：请核对输入参数、专用空目录、磁盘剩余容量及历史回执。',
     'Check the state and service pairing. Never share the token.': '鉴权失败：请确认 --state 与运行中服务匹配，切勿泄露或共享令牌。',
@@ -42,7 +62,7 @@ _HINTS = {
     'Requires Thunder 5.80.8 (66675).': '需安装受支持的迅雷 5.80.8 (66675)。',
     'Check the unlocked console, running app and runtime helper.': '请检查已解锁桌面会话、迅雷是否运行及原生运行时辅助工具。',
     'Do not run competing controllers.': '检测到旧控制器，请勿并行派发或擅自停用日用服务。',
-    'Check the configured port and foreground service.': '请检查配置端口并确认 thunderctl serve 已在前台运行。',
+    'Check the configured port and foreground service.': '请检查配置端口、前台 thunderctl serve 或后台 service status。',
     'Stop and review recovery before dispatch.': '请先停止派发，运行 thunderctl recover 检查并处理待恢复设置。',
     'Stop. Never resend automatically.': '请立即停止，切勿自动重发；先用 thunderctl request 或 reconcile 核实状态。',
     'Check the original receipt. No match does not prove non-delivery. Do not resend.': '请核对原始回执；未查到匹配不能证明未送达，切勿直接重发。',
@@ -53,7 +73,7 @@ _HINTS = {
     'Use a valid BitTorrent v1 file up to 1 MiB.': '请提供有效的 BitTorrent v1 种子文件（不超过 1 MiB）。',
     'Check native helpers: run make build from source or reinstall.': '未找到原生辅助工具：请从源码运行 make build 或重新安装。',
     'Check service and receipt. Never resend automatically or change the key.': '请检查服务并用原幂等键运行 thunderctl lookup 核对回执，切勿自动重发或更换 --key。',
-    'Check the configured port and foreground service with thunderctl doctor.': '无法连接本地服务：请运行 thunderctl doctor 检查端口与前台 serve 进程。',
+    'Check the configured port and foreground service with thunderctl doctor.': '无法连接本地服务：请运行 thunderctl doctor 检查端口与服务。',
 }
 _DOCTOR_KEYS = {
     'roots_ready': 'Check the original mount, permissions and native helpers.', 'supported_version': 'Requires Thunder 5.80.8 (66675).',
@@ -61,6 +81,11 @@ _DOCTOR_KEYS = {
     'service_online': 'Check the configured port and foreground service.', 'no_recovery_log': 'Stop and review recovery before dispatch.',
 }
 _ERRORS = {
+    'root_in_use': ('目录仍被历史回执引用', '保留此根目录，不要删除回执。'),
+    'last_root': ('不能移除最后一个根目录', '请先添加其他根目录。'),
+    'root_not_found': ('未配置此根目录', '请核对 config 显示的绝对路径。'),
+    'download roots must not overlap': ('根目录重复或嵌套', '请分别使用不重叠的目录。'),
+    'state and download roots must not overlap': ('状态与下载根目录重叠', '请分别使用不重叠的目录。'),
     'invalid_arguments': ('参数无效', 'Check thunderctl --help or thunderctl COMMAND --help.'),
     'service_unreachable': ('本地服务不可达', 'Check the configured port and foreground service with thunderctl doctor.'),
     'invalid_root': ('下载根目录无效', 'Choose an existing absolute directory on a writable mounted volume, without symlinks.'),
@@ -104,7 +129,7 @@ def _fmt(key: str, value: object) -> str:
         safe = _clean(value)
         if key == 'blockers' and value in _FIELDS:
             return f'{_FIELDS[value]} ({safe})'
-        if key in ('state', 'states', 'status', 'event', 'recovery') and value in _STATES:
+        if key in ('state', 'states', 'status', 'event', 'recovery', 'login') and value in _STATES:
             return f'{_STATES[value]} ({safe})'
         return f'{_ERRORS[value][0]} ({safe})' if key == 'error' and value in _ERRORS else safe
     if isinstance(value, dict):
@@ -143,7 +168,7 @@ def render(payload: dict) -> str:
         k = str(raw_k)
         if k in ('ok', 'schema_version', 'hint', 'hints') or _is_secret(k):
             continue
-        label = _FIELDS.get(k, _clean(k))
+        label = '文件数量' if k == 'files' and type(value) is int else _FIELDS.get(k, _clean(k))
         if isinstance(value, list):
             lines.append(f'{label}：' if value else f'{label}：无')
             lines.extend(f'  - {_fmt(k, item)}' for item in value)

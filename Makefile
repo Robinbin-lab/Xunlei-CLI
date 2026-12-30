@@ -6,7 +6,7 @@ BUILD_DIR := .build
 RUNTIME_BIN := $(BUILD_DIR)/thunder-runtime-helper
 PREFS_BIN := $(BUILD_DIR)/thunder-prefs-helper
 
-.PHONY: all build install uninstall clean
+.PHONY: all build install verify-install uninstall clean
 
 all: build
 
@@ -25,10 +25,13 @@ $(PREFS_BIN): native/prefs-helper.m
 	$(CLANG) -fobjc-arc -O2 -framework Foundation -o $@ $<
 
 install: build
-	$(PYTHON) -B scripts/install.py install --prefix "$(PREFIX)"
+	"$(PYTHON)" -B scripts/install.py install --prefix "$(PREFIX)"
+
+verify-install:
+	"$(PYTHON)" -B scripts/install.py verify --prefix "$(PREFIX)"
 
 uninstall:
-	$(PYTHON) -B scripts/install.py uninstall --prefix "$(PREFIX)"
+	"$(PYTHON)" -B scripts/install.py uninstall --prefix "$(PREFIX)"
 
 clean:
 	rm -rf $(BUILD_DIR)
